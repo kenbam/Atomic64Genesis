@@ -26,7 +26,11 @@ You need the toolchain of the [Reality Development Kit](https://github.com/n64br
     export N64_INST=/path/to/the/rdk/toolchain
     make GAME=/path/to/game.md
 
-This makes `genesis.z64`. The game must be a ROM in the normal byte order, with "SEGA" at 0x100, and at most 2 MB. `make` alone builds only the player, `n64/atomic64genesis.z64`. The player needs a game behind it: `tools/mkrom.py` puts the game at 0x300000 and the state of the machine at power on at 0x200000, and the player reads both from the cartridge when it starts.
+`make` alone builds the player, `n64/atomic64genesis.z64`. One file is enough for all games: a menu loads the player to the start of the cartridge's memory and the game, as it is, to 0x200000. The player finds it there and starts it like at power on. It writes nothing to the cartridge.
+
+With `GAME=` the build also makes `genesis.z64`, the player with that game behind it, for those without such a menu. `tools/mkrom.py` does the same without a build.
+
+A game can be a plain ROM (`.md`, `.bin`, `.gen`) or an `.smd` file, and at most 2 MB. For no game, a larger one or something else, the player shows a page that says so.
 
 Start `genesis.z64` from a SummerCart64, or in an emulator. Controls: the stick or D-pad, A is C, B is B, Z, L or R is A, Start is Start.
 
@@ -44,7 +48,8 @@ Start `genesis.z64` from a SummerCart64, or in an emulator. Controls: the stick 
 
 ## What is missing
 
-- The game and its ROM must fit in 2 MB. Larger games and bank switching are not done.
+- Games of more than 2 MB, and bank switching.
+- The player knows a game that is too large by its header. A few headers are wrong: such a large game may start and stop later, and a small one may be refused.
 - Three-button pads only, for one player. No six-button pad, mouse or light gun.
 - No saves of any kind, no cartridge RAM.
 - Only Contra: Hard Corps was played at length. Other games have only been looked at for a few seconds.

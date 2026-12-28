@@ -1,5 +1,5 @@
-/* The player: picture, sound with SOUND=1, and controls. Nothing is saved. The game lies behind the program in the same file, packed by tools/mkrom.py.
-   It starts like after power on. A: C, B: B, Z, L or R: A. */
+/* The player: picture, sound with SOUND=1, and controls. Nothing is saved. The menu puts the game behind it, see game.c. It starts like after
+   power on. A: C, B: B, Z, L or R: A. */
 #include <rdk.h>
 #include <string.h>
 #include "../md.h"
@@ -8,6 +8,7 @@
 #include "../m64k/m64k.h"
 extern m64k_t m64k;
 #endif
+#include "game.h"
 #include "picture.h"
 #ifdef SOUND
 #include "sound_out.h"
@@ -18,19 +19,6 @@ static uint8_t rom[0x200000] __attribute__((aligned(0x100000)));
 static uint8_t ram[0x10000] __attribute__((aligned(0x10000)));
 static uint8_t vram[0x10000] __attribute__((aligned(0x10000)));
 static uint8_t scene[0x24000] __attribute__((aligned(16)));
-
-/* Without the RDK's queue, which needs interrupts */
-#define PI ((volatile uint32_t *)0xA4600000)
-static void load(void *to, uint32_t from, uint32_t n) {
-    data_cache_hit_writeback_invalidate(to, n);
-    for (uint32_t i = 0; i < n; i += 0x10000) {
-        WAIT(PI[4] & 3, "the cartridge", from + i, PI[4]);
-        PI[0] = PhysicalAddr((uint8_t *)to + i); PI[1] = 0x10000000 + from + i;
-        PI[3] = (n - i < 0x10000 ? n - i : 0x10000) - 1;
-        WAIT(PI[4] & 3, "the cartridge", from + i, PI[4]);
-        PI[4] = 2;                      /* clear its interrupt */
-    }
-}
 
 /* The first controller, without interrupts: ask after one frame, look at the answer after the next */
 #define SI ((volatile uint32_t *)0xA4800000)
@@ -59,10 +47,7 @@ int main(void) {
 #ifdef PRINT
     debug_init_isviewer();
 #endif
-    static uint32_t head[8] __attribute__((aligned(16)));
-    load(head, 0x200000, 32);
-    assertf(head[0] == 0x47454E50, "Atomic64 Genesis: the game is missing in this file");
-    load(rom, 0x300000, head[4]);
+    game_load(rom, scene);
     picture_start();
 #ifdef SOUND
     sound_begin();
@@ -72,8 +57,7 @@ int main(void) {
     debug_init_isviewer();
     picture_test();
 #endif
-    load(scene, 0x200020, head[2]);
-    md_start(scene, rom, rom, head[4], ram, vram);
+    md_start(scene, rom, rom, GAME_MOST, ram, vram);
     md_mix = false;
     picture_new();
     pad_ask();
