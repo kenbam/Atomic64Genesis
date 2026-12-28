@@ -8,11 +8,11 @@ N64_CFLAGS += -ffunction-sections $(OPTS) -O2 -Wno-error -I../z80 -I../m64k
 N64_ASFLAGS += $(OPTS) -I../z80 -I../m64k
 VPATH = .. ../z80 ../m64k ../jit ../jit68 ../sound ../sound/rsp
 OBJ = $(addprefix $(BUILD_DIR)/,play.o game.o cpu68.o md.o n64z80.o m64k.o tlb.o trap.o m64k_asm.o pad.o n64z80_asm.o jit.o z80jit.o jit68.o picture.o rsp_cells.o sound_out.o ring.o fit.o sound.o rsp.o)
-# The functions that run most go first, in the order of code_order.ld
+# The functions that run most go first, each at the address it was measured at in code_order.ld. One that grows too large stops the link
 N64_LDFLAGS := $(subst -Tn64.ld,-T$(CURDIR)/order.ld,$(N64_LDFLAGS))
 $(BUILD_DIR)/atomic64genesis.elf: order.ld
 order.ld: code_order.ld
-	cp code_order.ld placed.ld
+	sed -e '/^\. +=/d' -e 's|^\. = ALIGN(32); \(.*\) /\* at \(0x[0-9A-F]*\) \*/|. = \2 - 0x80000400; &|; s|; \. = ALIGN(32);|;|' code_order.ld > placed.ld
 	sed 's|^ *\*(\.text)$$|INCLUDE placed.ld\n&|' $(N64_INST)/mips64-elf/lib/n64.ld > $@
 all: atomic64genesis.z64
 $(BUILD_DIR)/atomic64genesis.elf: $(OBJ)
