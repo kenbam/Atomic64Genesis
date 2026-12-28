@@ -2,7 +2,7 @@
 
 A Sega Genesis emulator for the Nintendo 64. It is made for a SummerCart64. Other flashcarts are untested.
 
-**It is a work in progress.** One game, Contra: Hard Corps, has been tested at length. Three-button pads work. Nothing is saved. The sound is new and has not run for long on a console. No game is included, and there is no download.
+**It is a work in progress.** One game, Contra: Hard Corps, has been tested at length. Three-button pads work. Nothing is saved. No game is included, and there is no download.
 
 ## What it measured
 
@@ -15,7 +15,9 @@ On a console, in four scenes of that game, 600 frames each, with a picture left 
 | road | 58.4 | 14.7 ms | 19.2 ms |
 | sky | 59.7 | 11.1 ms | 19.4 ms |
 
-These numbers come from an earlier build with libdragon and without sound. The build in this repository has not been measured on a console yet.
+These numbers come from an earlier build with libdragon and without sound.
+
+With sound and the RDK, a recorded play of 116 seconds from power on ran twice on a console: full speed, no gap in the sound, and 116 of 6,960 pictures left out. That was a test build with the same emulator and another main program than the player here.
 
 Against Genesis Plus GX on a PC, the main memory without its stack was equal in 574 to 600 of the 600 frames, and the sound processor's memory in 529 to 578. The rest are small differences in time between the two processors.
 
@@ -54,8 +56,8 @@ Start `genesis.z64` from a SummerCart64, or in an emulator. Controls: the stick 
 - No saves of any kind, no cartridge RAM.
 - Only Contra: Hard Corps was played at length. Other games have only been looked at for a few seconds.
 - Some YM2612 features no tested game uses: the envelope shapes of registers 90 to 9E, the test registers, and timer A pressing keys of voice 3.
-- The sound has not run for long on a console.
-- On an Analogue 3D an earlier build stops with an error when the game starts. On an N64 the same file runs.
+- The longest run with sound on a console was 116 seconds.
+- On an Analogue 3D an earlier build stopped with an error a few seconds after the start. On an N64 the same file runs. The cause is not known.
 - Sega CD and 32X are not supported.
 - The comparison with a 68000 on a PC (Musashi) is not in this repository.
 
