@@ -2,6 +2,10 @@
 #include <rdk.h>
 #include <stdlib.h>
 
+// An unused entry: at an address that never goes through the TLB, another one for each. All at 0xFFFFE000 would lie on
+// the end of the 68000's memory, told apart from its page only by the ASID.
+#define UNUSED(i)	(0x80000000 + (i) * 0x2000)
+
 static int tlb_map_area_internal(uint32_t virt, uint32_t vmask, uint32_t phys, int flags, uint32_t vpn2)
 {
 	bool low_half = !(virt & (vmask+1));
@@ -11,6 +15,12 @@ static int tlb_map_area_internal(uint32_t virt, uint32_t vmask, uint32_t phys, i
 	C0_WRITE_ENTRYHI(vpn2);
 	C0_TLBP();
 	uint32_t existing = C0_INDEX();
+	if (!(existing & 0x80000000)) {
+		uint32_t mask = C0_PAGEMASK();
+		C0_TLBR();
+		C0_WRITE_PAGEMASK(mask);
+		C0_WRITE_ENTRYHI(vpn2);
+	}
 	uint32_t exentry0 = C0_ENTRYLO0();
 	uint32_t exentry1 = C0_ENTRYLO1();
 	if (!(existing & 0x80000000)) {
@@ -149,7 +159,7 @@ void __m64k_tlb_rem(uint32_t mid)
 
 	C0_WRITE_INDEX(idx);
 	if (mid & 3) {
-		C0_WRITE_ENTRYHI(0xFFFFFFFF);
+		C0_WRITE_ENTRYHI(UNUSED(idx));
 		C0_WRITE_ENTRYLO0(0);
 		C0_WRITE_ENTRYLO1(0);
 		C0_WRITE_PAGEMASK(0);
@@ -167,11 +177,11 @@ void __m64k_tlb_rem(uint32_t mid)
 
 __attribute__((constructor))
 void __m64k_tlb_reset(void) {
-	C0_WRITE_ENTRYHI(0xFFFFFFFF);
 	C0_WRITE_ENTRYLO0(0);
 	C0_WRITE_ENTRYLO1(0);
 	C0_WRITE_PAGEMASK(0);
 	for (int i=0;i<32;i++) {
+		C0_WRITE_ENTRYHI(UNUSED(i));
 		C0_WRITE_INDEX(i);
 		C0_TLBWI();
 	}
