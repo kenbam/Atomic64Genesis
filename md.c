@@ -306,21 +306,29 @@ static void put8(uint32_t a, uint8_t v) {
     md.tile_new[a >> 5] = 1;
 }
 
-/* How long the chip needs for so many places from time `t` */
 enum { VIDEO, COLORS };
-static uint32_t dma_time(uint32_t places, uint32_t t, int kind) {
-    bool wide = md.reg[12] & 1;
-    uint32_t slow = wide ? 18 : 16, fast = kind == COLORS ? wide ? 198 : 161 : wide ? 204 : 166, spent = 0;
-    if (!(md.reg[1] & 0x40)) return places * LINE / fast;
-    for (;;) {
-        uint32_t in = t + spent - md.frame_at, rate = fast, left;
-        if (in >= FRAME) in -= FRAME;
+/* A long transfer goes on for several frames. Not in dma_time(), whose place in the cache is small */
+static __attribute__((noinline)) uint32_t dma_long(uint32_t places, uint32_t in, uint32_t slow, uint32_t fast) {
+    in %= FRAME;
+    for (uint32_t spent = 0;;) {
+        uint32_t rate = fast, left;
         if (in < 37 * LINE) left = 37 * LINE - in; else { left = FRAME - in; rate = slow; }
         uint32_t can = left * rate / LINE;
         if (places <= can) return spent + places * LINE / rate;
         places -= can;
         spent += left;
+        in += left;
+        if (in == FRAME) in = 0;
     }
+}
+/* How long the chip needs for so many places from time `t` */
+static uint32_t dma_time(uint32_t places, uint32_t t, int kind) {
+    bool wide = md.reg[12] & 1;
+    uint32_t slow = wide ? 18 : 16, fast = kind == COLORS ? wide ? 198 : 161 : wide ? 204 : 166;
+    if (!(md.reg[1] & 0x40)) return places * LINE / fast;
+    uint32_t in = t - md.frame_at;
+    if (in >= FRAME) in -= FRAME;
+    return dma_long(places, in, slow, fast);
 }
 
 static void dma(uint32_t t) {
