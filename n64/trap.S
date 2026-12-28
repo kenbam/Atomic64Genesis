@@ -23,6 +23,7 @@ trap_slow:
     ld    t2, %gp_rel(trap_t2)(gp)
     ld    t3, %gp_rel(trap_t3)(gp)
 #endif
+    .macro CALL function
     addiu sp, sp, -304
     .irp r, 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,28,30,31
     sd    $\r, 32+8*\r(sp)
@@ -47,7 +48,7 @@ trap_slow:
     nop
     nop
     nop
-    jal   trap
+    jal   \function
      addiu a0, sp, 32
     ld    t0, 32+8*27(sp)
     mtc0  t0, $12               # EXL again
@@ -64,6 +65,32 @@ trap_slow:
     .endr
     addiu sp, sp, 304
     eret
+     nop
+    .endm
+    CALL trap
+
+# 80000180: a store to the cartridge, or an access to the half of a pair that has no page. All else belongs to the library.
+    .section .text.trap_general, "ax"
+    .globl trap_general
+trap_general:                   # copied there
+    lui   k0, %hi(trap_other)
+    addiu k0, k0, %lo(trap_other)
+    jr    k0
+     mfc0 k1, $13
+trap_other:
+    andi  k1, k1, 0x7C
+    addiu k1, k1, -4
+    sltiu k1, k1, 12            # TLB: 1 a store to a read-only page, 2 and 3 no valid page
+    beqz  k1, 1f
+     mfc0 k1, $8
+    srl   k1, k1, 24
+    sltiu k1, k1, 0xFE          # the space of the two processors
+    bnez  k1, 1f
+     nop
+    CALL  trap_rom
+1:  lui   k0, %hi(inthandler)
+    addiu k0, k0, %lo(inthandler)
+    jr    k0
      nop
 
 #ifdef FASTTRAP

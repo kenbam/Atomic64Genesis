@@ -12,8 +12,9 @@
 
 extern m64k_t m64k;             /* lies beside the tables of the core, see m64k_asm.S */
 extern uint32_t n64z80_cbase;
-extern const uint32_t trap_vector[4];
+extern const uint32_t trap_vector[4], trap_general[4];
 uint32_t traps68, traps80, ticks_trap;
+uint32_t rom_writes;            /* stores to the cartridge, which does nothing with them */
 
 static int64_t goal;            /* cycle at which the current run ends */
 static bool inside;
@@ -124,6 +125,7 @@ void watch(const char *where) {
 /* Translated code adds small numbers to a mapped address, which may leave the 16 MB: the address goes on at the other end */
 static uint32_t any_read(uint32_t a) { return a < md.rom_size ? *(uint16_t *)(md.rom + (a & ~1)) : a >= 0xFF0000 ? *(uint16_t *)(md.ram + (a & 0xFFFE)) : md_read(a & ~1, 2); }
 static void around(int64_t *v, uint32_t a, uint32_t op) {
+    a &= 0xFFFFFF;
     uint8_t *to = a >= 0xFF0000 ? md.ram + (a & 0xFFFF) : 0;
     uint32_t w = any_read(a), b = a & 1 ? w & 0xFF : w >> 8;
     switch (op) {
@@ -141,18 +143,17 @@ static void around(int64_t *v, uint32_t a, uint32_t op) {
     }
 }
 #endif
+/* Where the jump or branch at `at` goes, whose delay slot had the access */
+static inline __attribute__((always_inline)) uint32_t after_slot(int64_t *r, uint32_t at) {
+    uint32_t b = *(uint32_t *)at;
+    int64_t lo = r[0]; r[0] = 0;        /* its place holds LO */
+    uint32_t next = b >> 26 == 0 ? r[b >> 21 & 31] : b >> 27 == 1 ? (at & 0xF0000000) | (b & 0x3FFFFFF) << 2 : taken(b, r) ? at + 4 + ((int32_t)(b << 16) >> 14) : at + 8;
+    r[0] = lo;
+    return next;
+}
 uint32_t trap(int64_t *r, uint32_t a, uint32_t at, uint32_t cause) {
     uint32_t next = at + 4, op;
-    if (cause >> 31) {              /* in a delay slot: go where the branch goes */
-        uint32_t b = *(uint32_t *)at;
-        r[0] = r[0];
-        int64_t lo = r[0]; r[0] = 0;
-        if (b >> 26 == 0) next = r[b >> 21 & 31];
-        else if (b >> 27 == 1) next = (at & 0xF0000000) | (b & 0x3FFFFFF) << 2;
-        else next = taken(b, r) ? at + 4 + ((int32_t)(b << 16) >> 14) : at + 8;
-        r[0] = lo;
-        at += 4;
-    }
+    if (cause >> 31) { next = after_slot(r, at); at += 4; }
     op = *(uint32_t *)at;
 #ifdef STEPS
     watch(a >> 24 == 0xFE ? "Z80 access" : "68000 access");
@@ -164,6 +165,7 @@ uint32_t trap(int64_t *r, uint32_t a, uint32_t at, uint32_t cause) {
         if (a < md.rom_size || a >= 0xFF0000) { around(v, a, op >> 26); return next; }
         a |= 0xFF000000;
     }
+    if ((uint8_t)(a >> 16) >= 0xE0 && a >> 24 == 0xFF) { around(v, a | 0xFFFF0000, op >> 26); return next; }     /* the work RAM again and again */
 #endif
     if (a >> 24 == 0xFE) {
         traps80++;
@@ -222,6 +224,13 @@ uint32_t trap(int64_t *r, uint32_t a, uint32_t at, uint32_t cause) {
     return next;
 }
 
+/* From 80000180: a store to the cartridge does nothing. The rest had an entry of the TLB, but no page: as without an entry */
+uint32_t trap_rom(int64_t *r, uint32_t a, uint32_t at, uint32_t cause) {
+    if ((cause >> 2 & 31) != 1) return trap(r, a, at, cause);
+    rom_writes++;
+    return cause >> 31 ? after_slot(r, at) : at + 4;
+}
+
 void cpu68_start(const uint32_t *w) {
     m64k_init(&m64k);
     m64k_map_memory(&m64k, 0, 0x200000, md.rom, false);
@@ -238,10 +247,12 @@ void cpu68_start(const uint32_t *w) {
     jit68_init();
 #endif
     /* An address without memory ends at 80 while the kernel runs with 64-bit addresses, at 0 otherwise */
-    for (uint32_t at = 0; at <= 0x80; at += 0x80) {
+    static const struct { uint32_t at; const uint32_t *code; } vectors[] = {{0, trap_vector}, {0x80, trap_vector}, {0x180, trap_general}};
+    for (int k = 0; k < 3; k++) {
+        uint32_t at = vectors[k].at;
         volatile uint32_t *to = (volatile uint32_t *)(0xA0000000 + at);
         data_cache_hit_writeback_invalidate((void *)(0x80000000 + at), 16);
-        for (int i = 0; i < 4; i++) to[i] = trap_vector[i];
+        for (int i = 0; i < 4; i++) to[i] = vectors[k].code[i];
         inst_cache_hit_invalidate((void *)(0x80000000 + at), 16);
     }
 }
