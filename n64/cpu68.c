@@ -1,0 +1,248 @@
+/* The 68000 on m64k, and what happens at an address without memory */
+#include <rdk.h>
+#include "../md.h"
+#include "../m64k/m64k.h"
+#include "cpu68.h"
+#ifdef JIT68
+#include "../jit68/jit68.h"
+#endif
+#ifdef JIT68_CHECK
+#include "check68.h"
+#endif
+
+extern m64k_t m64k;             /* lies beside the tables of the core, see m64k_asm.S */
+extern uint32_t n64z80_cbase;
+extern const uint32_t trap_vector[4];
+uint32_t traps68, traps80, ticks_trap;
+
+static int64_t goal;            /* cycle at which the current run ends */
+static bool inside;
+static uint32_t live;
+static void empty_queue(void);
+
+/* 64/9 master clocks a cycle: 7, and the bus is refreshed for 2 of 128 cycles. Cycles count from the start. */
+static inline uint32_t clocks(uint32_t c) { return c * 7 + c / 9; }
+static inline int64_t cycles(uint32_t t) { return ((uint64_t)t * 9 + 63) >> 6; }
+
+uint32_t cpu68_time(void) { return clocks(inside ? (uint32_t)goal - live : (uint32_t)m64k.cycles); }
+void cpu68_irq(int level) { m64k_set_irq(&m64k, level); }
+void cpu68_stall(uint32_t t) { m64k.cycles += (t * 9ull + 63) >> 6; m64k.slice_break = 1; }
+void cpu68_shift(uint32_t t) { m64k.cycles -= t / 64 * 9; }
+static int ack(void *c, int level) { return md_irq_ack(level); }
+
+/* A waiting loop by its form: test or load a variable in memory, branch back to it on the flags. Nothing else happens in it. */
+static uint32_t waits[8];
+static int waiting;
+static uint32_t word(uint32_t a) { return a < md.rom_size ? *(uint16_t *)(md.rom + a) : a >= 0xFF0000 ? *(uint16_t *)(md.ram + (a & 0xFFFE)) : 0; }
+static bool is_wait(uint32_t p) {
+    uint32_t op = word(p), a, n;
+    bool test = (op & 0xFF00) == 0x4A00 && (op & 0xC0) != 0xC0, load = (op & 0xC000) == 0 && (op & 0x3000) && (op & 0x1C0) == 0, compare = (op & 0xF000) == 0xB000 && (op & 0x1C0) < 0xC0;
+    if (!test && !load && !compare) return false;
+    if ((op & 0x3F) == 0x38) { a = (int16_t)word(p + 2); n = 4; } else if ((op & 0x3F) == 0x39) { a = word(p + 2) << 16 | word(p + 4); n = 6; } else return false;
+    uint32_t b = word(p + n);
+    return (a & 0xFFFFFF) >= 0xE00000 && (b >> 8) >= 0x62 && (b >> 8) <= 0x6F && (b & 0xFF) == (uint8_t)-(n + 2);
+}
+static void find_wait(void) {
+    uint32_t pc = m64k.pc & 0xFFFFFE;
+    for (int i = 0; i < waiting; i++) if (pc - waits[i] < 8) return;
+    for (uint32_t p = pc < 6 ? 0 : pc - 6; p <= pc; p += 2) if (waiting < 8 && is_wait(p)) { waits[waiting++] = p; m64k_set_idle_pcs(waits, waiting); return; }
+}
+
+void cpu68_run(uint32_t until) {
+    goal = cycles(until);
+    if (goal <= m64k.cycles) return;
+    inside = true;
+#ifdef TRACE68
+    /* The registers after every instruction or two of one frame, for trace68.py */
+    if (md.frame == TRACE68) {
+        int64_t end = goal;
+        while (m64k.cycles < end) {
+            goal = m64k.cycles + 1; m64k_run(&m64k, goal); empty_queue();
+            uint32_t h = 0; for (int i = 0; i < 16; i++) h = (h ^ (i < 8 ? m64k.dregs[i] : m64k.aregs[i - 8])) * 16777619u;
+            debugf("T %lx %lx\n", m64k.pc & 0xFFFFFF, h);
+        }
+    }
+#endif
+#ifdef JIT68_CHECK
+    if (check68_look) check68_run(goal); else
+#endif
+    m64k_run(&m64k, goal);
+    empty_queue();
+    inside = false;
+#ifndef NOWAITS
+    find_wait();
+#endif
+}
+
+uint32_t ticks68, ticks80;
+#ifdef FASTTRAP
+_Static_assert(offsetof(md_t, fm_busy) == 4 && offsetof(md_t, fm_status) == 8 && offsetof(md_t, fm_quiet) == 12, "see fast.S");
+extern uint32_t trap_queued, trap_queue[32][4];
+/* Applies the writes to the picture chip that fast.S noted down */
+static void empty_queue(void) {
+    uint32_t now = live, n = trap_queued / 16;
+    if (!n) return;
+    trap_queued = 0;
+#ifdef STEPS
+    int before = m64k.slice_break;      /* also set when an interrupt was taken at the end of a run */
+    m64k.slice_break = 0;
+#endif
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t *q = trap_queue[i], a = q[0] & 0xFFFFFF;
+        live = q[2];
+        if (q[3]) { md_write(a, q[1] >> 16, 2); md_write(a + 2, q[1] & 0xFFFF, 2); } else md_write(a, q[1] & 0xFFFF, 2);
+    }
+#ifdef STEPS
+    assertf(!m64k.slice_break, "a queued write started a DMA");
+    m64k.slice_break |= before;
+#endif
+    live = now;
+}
+#else
+static inline void empty_queue(void) {}
+#endif
+static bool taken(uint32_t op, const int64_t *r) {
+    int64_t s = r[op >> 21 & 31], t = r[op >> 16 & 31];
+    switch (op >> 26 & 15) {        /* the likely forms have 16 added */
+    case 1: return op >> 16 & 1 ? s >= 0 : s < 0;
+    case 4: return s == t;
+    case 5: return s != t;
+    case 6: return s <= 0;
+    default: return s > 0;
+    }
+}
+
+#ifdef STEPS
+/* For finding hangs: a frame that takes two seconds stops with the place */
+uint32_t frame_from;
+void watch(const char *where) {
+    assertf(!frame_from || TICKS_READ() - frame_from < 2 * TICKS_PER_SECOND, "%s: 68000 at %06lx, cycles %ld of %ld, op %04lx, Z80 at %04x, cycle %d, DMA code %lx length %02x%02x source %02x%02x%02x", where, m64k.pc,
+        (int32_t)m64k.cycles, (int32_t)goal, word(m64k.pc & 0xFFFFFE), md.z.pc, (int)md.z.cyc, md.code, md.reg[20], md.reg[19], md.reg[23], md.reg[22], md.reg[21]);
+}
+#endif
+#ifdef JIT68
+/* Translated code adds small numbers to a mapped address, which may leave the 16 MB: the address goes on at the other end */
+static uint32_t any_read(uint32_t a) { return a < md.rom_size ? *(uint16_t *)(md.rom + (a & ~1)) : a >= 0xFF0000 ? *(uint16_t *)(md.ram + (a & 0xFFFE)) : md_read(a & ~1, 2); }
+static void around(int64_t *v, uint32_t a, uint32_t op) {
+    uint8_t *to = a >= 0xFF0000 ? md.ram + (a & 0xFFFF) : 0;
+    uint32_t w = any_read(a), b = a & 1 ? w & 0xFF : w >> 8;
+    switch (op) {
+    case 0x20: *v = (int8_t)b; break;
+    case 0x21: *v = (int16_t)w; break;
+    case 0x22: *v = (int32_t)(w << 16 | (*v & 0xFFFF)); break;
+    case 0x24: *v = b; break;
+    case 0x25: *v = w; break;
+    case 0x26: *v = (int32_t)((*v & 0xFFFF0000) | w); break;
+    case 0x28: if (to) *to = *v; break;
+    case 0x29: if (to) *(uint16_t *)to = *v; break;
+    case 0x2A: if (to) *(uint16_t *)to = *v >> 16; break;
+    case 0x2E: if (to) *(uint16_t *)(to - 1) = *v; break;
+    default: assertf(0, "unknown access %02lx at the end of the memory", op);
+    }
+}
+#endif
+uint32_t trap(int64_t *r, uint32_t a, uint32_t at, uint32_t cause) {
+    uint32_t next = at + 4, op;
+    if (cause >> 31) {              /* in a delay slot: go where the branch goes */
+        uint32_t b = *(uint32_t *)at;
+        r[0] = r[0];
+        int64_t lo = r[0]; r[0] = 0;
+        if (b >> 26 == 0) next = r[b >> 21 & 31];
+        else if (b >> 27 == 1) next = (at & 0xF0000000) | (b & 0x3FFFFFF) << 2;
+        else next = taken(b, r) ? at + 4 + ((int32_t)(b << 16) >> 14) : at + 8;
+        r[0] = lo;
+        at += 4;
+    }
+    op = *(uint32_t *)at;
+#ifdef STEPS
+    watch(a >> 24 == 0xFE ? "Z80 access" : "68000 access");
+#endif
+    int64_t *v = &r[op >> 16 & 31];
+#ifdef JIT68
+    if (a >> 24 < 0xFE || (a >> 24 == 0xFE && jit68_inside(at))) {
+        a &= 0xFFFFFF;
+        if (a < md.rom_size || a >= 0xFF0000) { around(v, a, op >> 26); return next; }
+        a |= 0xFF000000;
+    }
+#endif
+    if (a >> 24 == 0xFE) {
+        traps80++;
+        md.z.cyc = n64z80_cbase + (uint32_t)r[22];
+        uint32_t before = md.z.cyc;
+        *v = md.z.read_byte(md.z.userdata, a);
+        if ((uint32_t)r[6] == (uint32_t)md.rheld) r[6] = (int32_t)md.z.rmap;     /* the core's copy of the table's address */
+        r[22] += (int32_t)(md.z.cyc - before);      /* it may have waited for the bus */
+#ifdef TICKS
+        ticks80 += TICKS_READ() - (uint32_t)r[29];
+#endif
+        return next;
+    }
+#ifdef JIT68_CHECK
+    if (op == 0x95B00000 && check68_mode) return next;     /* m64k fetches one instruction more before it stops */
+    if (check68_mode == CHECK_REPLAY || check68_mode == CHECK_RANDOM) { check68_again(op >> 26, a & 0xFFFFFF, v, &r[5]); return next; }
+    int64_t cycles_before = m64k.cycles;
+#endif
+    assertf(a >> 24 == 0xFF && inside, "access to %08lx at %08lx", a, at);
+    a &= 0xFFFFFF;
+    traps68++;
+    empty_queue();
+#ifdef TICKS
+    uint32_t others = md_time_z80;
+#endif
+    live = r[5];
+    switch (op >> 26) {
+    case 0x20: *v = (int8_t)md_read(a, 1); break;
+    case 0x21: *v = (int16_t)md_read(a, 2); break;
+    case 0x22: *v = (int32_t)(md_read(a, 2) << 16 | (*v & 0xFFFF)); break;     /* LWL and LWR: a long in two halves */
+    case 0x24: *v = md_read(a, 1); break;
+    case 0x25: *v = md_read(a, 2); break;
+    case 0x26: *v = (int32_t)((*v & 0xFFFF0000) | md_read(a - 1, 2)); break;
+    case 0x28: md_write(a, *v & 0xFF, 1); break;
+    case 0x29: md_write(a, *v & 0xFFFF, 2); break;
+    case 0x2A:
+        md_write(a, (uint32_t)*v >> 16, 2);
+#ifdef FASTTRAP
+        if (!(cause >> 31) && *(uint32_t *)next == (op | 0xB8000000 ) + 3) { md_write(a + 2, *v & 0xFFFF, 2); next += 4; }
+#endif
+        break;
+    case 0x2E: md_write(a - 1, *v & 0xFFFF, 2); break;
+    default: assertf(0, "unknown access %08lx at %08lx", op, at);
+    }
+#ifdef JIT68_CHECK
+    if (check68_mode == CHECK_RECORD) check68_note(op >> 26, a, *v, r[5], cycles_before);
+#endif
+    if (m64k.slice_break) {         /* end the run at the next instruction */
+        m64k.slice_break = 0;
+        m64k.forced_remaining += (int32_t)r[5];
+        r[5] = 0;
+    }
+#ifdef TICKS
+    ticks68 += TICKS_READ() - (uint32_t)r[29] - (md_time_z80 - others);
+#endif
+    return next;
+}
+
+void cpu68_start(const uint32_t *w) {
+    m64k_init(&m64k);
+    m64k_map_memory(&m64k, 0, 0x200000, md.rom, false);
+    m64k_map_memory(&m64k, 0xFF0000, 0x10000, md.ram, true);
+    m64k_set_hook_irqack(&m64k, ack, NULL);
+    for (int i = 0; i < 8; i++) { m64k.dregs[i] = w[i]; m64k.aregs[i] = w[8 + i]; }
+    m64k.pc = w[16]; m64k.sr = w[17];
+    m64k.ssp = w[17] & 0x2000 ? w[15] : w[18];
+    m64k.usp = w[17] & 0x2000 ? w[18] : w[15];
+    m64k.cycles = cycles(w[19]);
+    waiting = 0;
+    m64k_set_idle_pcs(waits, 0);
+#ifdef JIT68
+    jit68_init();
+#endif
+    /* An address without memory ends at 80 while the kernel runs with 64-bit addresses, at 0 otherwise */
+    for (uint32_t at = 0; at <= 0x80; at += 0x80) {
+        volatile uint32_t *to = (volatile uint32_t *)(0xA0000000 + at);
+        data_cache_hit_writeback_invalidate((void *)(0x80000000 + at), 16);
+        for (int i = 0; i < 4; i++) to[i] = trap_vector[i];
+        inst_cache_hit_invalidate((void *)(0x80000000 + at), 16);
+    }
+}
+int cpu68_waits(uint32_t *to) { for (int i = 0; i < waiting; i++) to[i] = waits[i]; return waiting; }

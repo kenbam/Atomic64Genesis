@@ -1,0 +1,4 @@
+build/
+*.z64
+n64/order.ld
+n64/placed.ld

@@ -1,0 +1,360 @@
+#include "m64k.h"
+#include "m64k_internal.h"
+#include "cycles.h"
+#include <rdk.h>
+#include <string.h>
+#include "tlb.h"
+
+#if M64K_CONFIG_LOG_EXCEPTIONS
+#define logexcf(...)    debugf(__VA_ARGS__)
+#else
+#define logexcf(...)    ({ })
+#endif
+
+#define SR_T0   0x8000  // Trace 0
+#define SR_T1   0x4000  // Trace 1
+#define SR_S    0x2000  // Supervisor mode
+#define SR_M    0x1000  // Master/interrupt state
+#define SR_INT  0x0700  // Interrupt mask
+
+// Convert a m68k address (24 bit) to a pointer in the N64 memory space
+#define M64K_PTR(a)   ((void*)(((a) & 0x00FFFFFF) + M64K_CONFIG_MEMORY_BASE))
+
+#define RM16(a)     (*(  uint16_t*)M64K_PTR(a))
+#define RM32(a)     (*(u_uint32_t*)M64K_PTR(a))
+#define WM32(a, v)  (*(u_uint32_t*)M64K_PTR(a) = (v))
+#define WM16(a, v)  (*(  uint16_t*)M64K_PTR(a) = (v))
+
+extern int _m64k_asmrun(m64k_t *m64k, int ncycles);
+
+// Live context pointer for the application's TLB/MMIO exception handler
+// (hw_n64.S), which maintains ts_cur and implements forced slice exits now
+// that the interpreter's main loop no longer polls per-instruction.
+m64k_t *__m64k_live;
+
+void __m64k_assert_invalid_opcode(uint16_t opcode, uint32_t pc) {
+    assertf(0, "Invalid opcode: %04x @ %08lx", opcode, pc);
+}
+
+void __m64k_assert_invalid_opmode(uint16_t opcode, uint32_t pc) {
+    assertf(0, "Invalid opmode: %04x @ %08lx", opcode, pc);
+}
+
+void __m64k_assert_invalid_ea(uint16_t opcode, uint32_t pc) {
+    assertf(0, "Invalid EA: %04x @ %08lx", opcode, pc);
+}
+
+void __m64k_assert_privilege_violation(uint16_t opcode, uint32_t pc) {
+    assertf(0, "unimplemented: privilege violation error: %04x @ %08lx", opcode, pc);
+}
+
+static inline void exc_push32(m64k_t *m64k, uint32_t v)
+{
+    m64k->ssp -= 4;
+    WM32(m64k->ssp, v);
+}
+
+static inline void exc_push16(m64k_t *m64k, uint16_t v)
+{
+    m64k->ssp -= 2;
+    WM16(m64k->ssp, v);
+}
+
+
+void m64k_init(m64k_t *m64k)
+{
+    memset(m64k, 0, sizeof(*m64k));
+    m64k->sr = 0x2700;
+    __m64k_tlb_reset(); // FIXME: this clears all TLB entries
+}
+
+void m64k_pulse_reset(m64k_t *m64k)
+{
+    m64k->sr  = 0x2700;
+    m64k->ssp = RM32(0);
+    m64k->pc  = RM32(4);
+}
+
+void m64k_exception_address(m64k_t *m64k, uint32_t address, uint16_t fc)
+{
+    uint32_t oldsr = m64k->sr;
+
+    m64k->sr &= ~(SR_T0 | SR_T1);
+    m64k->sr |= SR_S;
+
+    exc_push32(m64k, m64k->pc);  // cdef
+    exc_push16(m64k, oldsr);     // ab
+    exc_push16(m64k, m64k->ir);  // 89
+    exc_push32(m64k, address);   // 4567
+    exc_push16(m64k, fc);        // 23
+
+    m64k->pc = RM32(m64k->vbr + 0x3*4);
+    m64k->cycles += __m64k_exception_cycle_table[0x3];
+}
+
+void m64k_exception_divbyzero(m64k_t *m64k)
+{
+    uint32_t oldsr = m64k->sr;
+
+    m64k->sr &= ~(SR_T0 | SR_T1);
+    m64k->sr |= SR_S;
+
+    exc_push32(m64k, m64k->pc);
+    exc_push16(m64k, oldsr);
+
+    m64k->pc = RM32(m64k->vbr + 0x5*4);
+    m64k->cycles += __m64k_exception_cycle_table[0x5];
+}
+
+// Generic group-2 exception (short-format frame: push PC then old SR).
+// Used for illegal instruction (vec 4), CHK (vec 6) and privilege
+// violation (vec 8). The asm side sets m64k->pc to the value the 68000
+// stacks for that exception (faulting instruction for illegal/privilege,
+// next instruction for CHK).
+void m64k_exception_group2(m64k_t *m64k, int vector)
+{
+    uint32_t oldsr = m64k->sr;
+
+    m64k->sr &= ~(SR_T0 | SR_T1);
+    m64k->sr |= SR_S;
+
+    exc_push32(m64k, m64k->pc);
+    exc_push16(m64k, oldsr);
+
+    m64k->pc = RM32(m64k->vbr + vector*4);
+    m64k->cycles += __m64k_exception_cycle_table[vector];
+}
+
+void m64k_exception_interrupt(m64k_t *m64k, int level)
+{
+    if (m64k->hook_irqack) {
+        m64k->hook_irqack(m64k->hook_irqack_ctx, level);
+    } else {
+        // Auto-ack the interrupt for simpler cases
+        if (m64k->virq & (1<<(level-1)))
+            m64k_set_virq(m64k, level, false);
+        else
+            m64k_set_irq(m64k, 0);
+    }
+
+    uint32_t oldsr = m64k->sr;
+
+    m64k->sr &= ~(SR_T0 | SR_T1 | SR_INT);
+    m64k->sr |= SR_S | (level << 8);
+
+    uint32_t pc = RM32(m64k->vbr + (24 + level)*4);
+    if (pc == 0)
+        pc = RM32(m64k->vbr + 15*4);
+
+    exc_push32(m64k, m64k->pc);
+    exc_push16(m64k, oldsr);
+
+    m64k->pc = pc;
+    m64k->cycles += __m64k_exception_cycle_table[24 + level];
+}
+
+#ifdef M64K_TRACECRC
+/* Deterministic per-slice 68k state hash (make TRCRC_ON=1): after every
+ * interpreter slice the full architectural state is folded into a running
+ * hash, printed+reset once per frame by emu_diag.c ([TRCRC]). Two runs of
+ * the same inputs must produce identical streams, so a change that must not
+ * alter 68k execution is gated on matching the stream frame by frame. */
+uint32_t __m64k_tracecrc = 2166136261u;
+uint32_t __m64k_tracecrc_slices;
+#ifdef M64K_TRCRC_SPLIT
+// Diagnostic split (-DM64K_TRCRC_SPLIT): the classic hash mixes
+// per-slice pc and the running cycle total, so a pure slice-boundary/charge
+// displacement diverges it forever while guest CONTENT stays identical.
+// The content hash (registers/SR only) separates the two classes.
+uint32_t __m64k_tracecrc_content = 2166136261u;
+#endif
+
+static void tracecrc_slice(const m64k_t *m64k)
+{
+    uint32_t h = __m64k_tracecrc;
+    #define MIX(v) (h = (h ^ (uint32_t)(v)) * 2654435761u)
+    MIX(m64k->pc);
+    for (int i = 0; i < 8; i++) MIX(m64k->dregs[i]);
+    for (int i = 0; i < 8; i++) MIX(m64k->aregs[i]);
+    MIX(m64k->usp);
+    MIX(m64k->ssp);
+    MIX(m64k->sr);
+    MIX((uint32_t)m64k->cycles);
+    MIX((uint32_t)((uint64_t)m64k->cycles >> 32));
+    #undef MIX
+    __m64k_tracecrc = h;
+    __m64k_tracecrc_slices++;
+#ifdef M64K_TRCRC_SPLIT
+    h = __m64k_tracecrc_content;
+    #define MIX(v) (h = (h ^ (uint32_t)(v)) * 2654435761u)
+    for (int i = 0; i < 8; i++) MIX(m64k->dregs[i]);
+    for (int i = 0; i < 8; i++) MIX(m64k->aregs[i]);
+    MIX(m64k->usp);
+    MIX(m64k->ssp);
+    MIX(m64k->sr);
+    #undef MIX
+    __m64k_tracecrc_content = h;
+#endif
+}
+#endif
+
+/* One run of the core, up to `until`, an event or an exception */
+void m64k_once(m64k_t *m64k, int64_t until)
+{
+    __m64k_live = m64k;
+    int timeslice = until - m64k->cycles;
+    int remaining = _m64k_asmrun(m64k, timeslice);
+    if (__builtin_expect(m64k->forced_remaining != 0, 0)) {
+        // A forced slice exit (slice_break / reload_sr clamp) banked the
+        // cycle counter here; add it back so the guest clock stays exact.
+        remaining += m64k->forced_remaining;
+        m64k->forced_remaining = 0;
+    }
+    m64k->cycles += timeslice - remaining;
+#ifdef STEPS
+    void watch(const char *);
+    watch("68000");
+#endif
+
+    if (__builtin_expect(m64k->pending_exc[0] != 0, 0)) {
+        switch (m64k->pending_exc[0]) {
+        #if M64K_CONFIG_ADDRERR
+        case M64K_PENDINGEXC_ADDRERR:
+            logexcf("[m64k] address error\n");
+            m64k_exception_address(m64k, m64k->pending_exc[1], m64k->pending_exc[2]);
+            break;
+        #endif
+        case M64K_PENDINGEXC_RSTO:
+            logexcf("[m64k] RSTO asserted\n");
+            break;
+        case M64K_PENDINGEXC_DIVBYZERO:
+            logexcf("[m64k] division by zero\n");
+            m64k_exception_divbyzero(m64k);
+            break;
+        case M64K_PENDINGEXC_IRQ:
+            m64k_exception_interrupt(m64k, m64k->pending_exc[1]);
+            break;
+        case M64K_PENDINGEXC_ILLEGAL:
+            logexcf("[m64k] ILLEGAL instruction %04x @ pc=%06lx\n",
+                    (unsigned)m64k->pending_exc[1], (unsigned long)(m64k->pc & 0xFFFFFF));
+            m64k_exception_group2(m64k, 4);
+            break;
+        case M64K_PENDINGEXC_CHK:
+            logexcf("[m64k] CHK trap @ pc=%06lx\n", (unsigned long)(m64k->pc & 0xFFFFFF));
+            m64k_exception_group2(m64k, 6);
+            break;
+        case M64K_PENDINGEXC_PRIVERR:
+            logexcf("[m64k] PRIVERR @ pc=%06lx\n", (unsigned long)(m64k->pc & 0xFFFFFF));
+            m64k_exception_group2(m64k, 8);
+            break;
+        default:
+            assertf(0, "Unhandled pending exception: %ld", m64k->pending_exc[0]);
+        }
+        m64k->pending_exc[0] = 0;
+    }
+
+    #ifdef M64K_TRACECRC
+    tracecrc_slice(m64k);
+    #endif
+}
+
+int64_t m64k_run(m64k_t *m64k, int64_t until)
+{
+    while (until > m64k->cycles) m64k_once(m64k, until);
+    return m64k->cycles;
+}
+
+void m64k_set_irq(m64k_t *m64k, int level)
+{
+    if (level == 7 && m64k->ipl < 7) {
+        m64k->nmi_pending = 1;
+    }
+    m64k->ipl = level;
+    m64k->slice_break = 1;
+}
+
+void m64k_set_virq(m64k_t *m64k, int irq, bool on)
+{
+    assertf(irq > 0 && irq <= 7, "Invalid IRQ: %d", irq);
+    if (on)
+        m64k->virq |= 1 << (irq-1);
+    else
+        m64k->virq &= ~(1 << (irq-1));
+
+    int i;
+    for (i=7; i>0; i--) {
+        if (m64k->virq & (1 << (i-1)))
+            break;
+    }
+    m64k_set_irq(m64k, i);
+}
+
+uint32_t m64k_get_pc(m64k_t *m64k)
+{
+    // FIXME: fix while m68k is running
+    return m64k->pc;
+}
+
+int64_t m64k_get_clock(m64k_t *m64k)
+{
+    if (!m64k->ts_start)
+        return m64k->cycles;
+    return m64k->cycles + (m64k->ts_start - m64k->ts_cur);
+}
+
+void m64k_run_stop(m64k_t *m64k)
+{
+    m64k->slice_break = 1;
+}
+
+// Idle-skip table, read by jmp_exec in m64k_asm.S: mapped PCs ended by 0,
+// plus a prefilter mask with bit (31-p) set for each 2KB page p that holds
+// one of them (p = (mapped_pc >> 11) & 31).
+extern uint32_t m64k_idle_pagemask;
+extern uint32_t m64k_idle_pcs[M64K_IDLE_MAX + 1];
+
+int m64k_set_idle_pcs(const uint32_t *pcs, int n)
+{
+    uint32_t mask = 0;
+    int k = 0;
+    for (int i = 0; i < n && k < M64K_IDLE_MAX; i++) {
+        if (!pcs[i]) continue;
+        uint32_t m = (uint32_t)M64K_CONFIG_MEMORY_BASE | (pcs[i] & 0xFFFFFF);
+        m64k_idle_pcs[k++] = m;
+        mask |= 0x80000000u >> ((m >> 11) & 31);
+    }
+    m64k_idle_pcs[k] = 0;
+    m64k_idle_pagemask = mask;
+    return k;
+}
+
+void m64k_set_hook_irqack(m64k_t *m64k, int (*hook)(void *ctx, int level), void *ctx)
+{
+    m64k->hook_irqack = hook;
+    m64k->hook_irqack_ctx = ctx;
+}
+
+m64k_mapping_t m64k_map_memory(m64k_t *m64k, uint32_t address, uint32_t size, void *ptr, bool writable)
+{
+    assertf(address < 0x1000000, "address must be in the 24-bit range");
+    assertf((size & (size-1)) == 0, "size must be a power of 2");
+    assertf(size >= 0x1000, "size must be at least 4 KiB");
+
+    int flags = TLBF_OVERWRITE;
+    if (!writable)
+        flags |= TLBF_READONLY;
+
+    void *virt = (void*)(M64K_CONFIG_MEMORY_BASE | address);
+    uint32_t phys = PhysicalAddr(ptr);
+    return __m64k_tlb_add(virt, size-1, phys, flags);
+}
+
+void m64k_map_memory_change(m64k_t *m64k, m64k_mapping_t mapping, void *ptr, bool writable)
+{
+    __m64k_tlb_change(mapping, PhysicalAddr(ptr), writable ? 0 : TLBF_READONLY);
+}
+
+void m64k_unmap_memory(m64k_t *m64k, m64k_mapping_t mapping)
+{
+    __m64k_tlb_rem(mapping);
+}

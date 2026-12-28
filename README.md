@@ -1,0 +1,71 @@
+# Atomic64 Genesis
+
+A Sega Genesis emulator for the Nintendo 64. It is made for a SummerCart64. Other flashcarts are untested.
+
+**It is a work in progress.** One game, Contra: Hard Corps, has been tested at length. Three-button pads work. Nothing is saved. The sound is new and has not run for long on a console. No game is included, and there is no download.
+
+## What it measured
+
+On a console, in four scenes of that game, 600 frames each, with a picture left out whenever a frame takes too long and without sound:
+
+| Scene | pictures a second | CPU a frame, mean | longest |
+|---|---|---|---|
+| start | 59.6 | 10.3 ms | 54.1 ms |
+| robots | 59.8 | 9.4 ms | 14.8 ms |
+| road | 58.4 | 14.7 ms | 19.2 ms |
+| sky | 59.7 | 11.1 ms | 19.4 ms |
+
+These numbers come from an earlier build with libdragon and without sound. The build in this repository has not been measured on a console yet.
+
+Against Genesis Plus GX on a PC, the main memory without its stack was equal in 574 to 600 of the 600 frames, and the sound processor's memory in 529 to 578. The rest are small differences in time between the two processors.
+
+## Build
+
+You need the toolchain of the [Reality Development Kit](https://github.com/n64brew/realitydevkit) (RDK), built from commit `9f395229289d958aa879eb2206f86d0891c6b18e`, `make` and Python 3. Nothing else is downloaded.
+
+    export N64_INST=/path/to/the/rdk/toolchain
+    make GAME=/path/to/game.md
+
+This makes `genesis.z64`. The game must be a ROM in the normal byte order, with "SEGA" at 0x100, and at most 2 MB. `make` alone builds only the player, `n64/atomic64genesis.z64`. The player needs a game behind it: `tools/mkrom.py` puts the game at 0x300000 and the state of the machine at power on at 0x200000, and the player reads both from the cartridge when it starts.
+
+Start `genesis.z64` from a SummerCart64, or in an emulator. Controls: the stick or D-pad, A is C, B is B, Z, L or R is A, Start is Start.
+
+`make -C sound test` builds and runs the sound tests on a PC. They need no game and no console.
+
+## How it works
+
+- `m64k/` is a 68000 interpreter. `jit68/` translates the 68000's code to MIPS while the game runs, and falls back to the interpreter for what it can't translate.
+- `z80/` is a Z80 interpreter for the second processor and `z80/z80jit.c` translates its code.
+- `md.c` is the machine around them: memory map, the picture chip as far as the processors can tell, the timers of the sound chip, controllers and the order of a frame.
+- `n64/picture.c` draws the picture: the RSP turns tiles into cells and the RDP copies them to the screen. `sound/` makes the sound of the YM2612 and the PSG on the RSP, from the frame's list of register writes, and `sound/ring.c` feeds the audio output.
+- Hot code and data have fixed places in the cache. The order of the code is in `n64/code_order.ld`.
+
+`sound/README.md` has the details of the sound.
+
+## What is missing
+
+- The game and its ROM must fit in 2 MB. Larger games and bank switching are not done.
+- Three-button pads only, for one player. No six-button pad, mouse or light gun.
+- No saves of any kind, no cartridge RAM.
+- Only Contra: Hard Corps was played at length. Other games have only been looked at for a few seconds.
+- Some YM2612 features no tested game uses: the envelope shapes of registers 90 to 9E, the test registers, and timer A pressing keys of voice 3.
+- The sound has not run for long on a console.
+- On an Analogue 3D an earlier build stops with an error when the game starts. On an N64 the same file runs.
+- Sega CD and 32X are not supported.
+- The comparison with a 68000 on a PC (Musashi) is not in this repository.
+
+## Credits
+
+| Project | Author | License | Used for |
+|---|---|---|---|
+| m64k in [N64-NEOGEO-mvs64](https://github.com/mike-r129/N64-NEOGEO-mvs64), commit `d11e3e1a823d9c8da760a5cbb4a36aace0eb6194` | Giovanni Bajo, changes by mike-r129 | MIT (`m64k/LICENSE`) | 68000 interpreter, changed here |
+| [N64-Z80](https://github.com/mike-r129/N64-Z80), commit `db55991622bfba22ae04d7fa5e53fe006137f842` | mike-r129 | MIT (`z80/LICENSE`) | Z80 interpreter, changed where the Genesis differs (marked "CHANGED for the Genesis") |
+| [z80](https://github.com/superzazu/z80) | Nicolas Allemand | MIT (`z80/reference/z80.LICENSE`) | reference core and cycle tables of the Z80 |
+| [ares](https://github.com/ares-emulator/ares), commit `0aafd85789215e84e1e43415c07d4c88461b7899` | ares team, Near et al | ISC (`sound/sim/LICENSE-ares`) | `sound/sim/` follows its RSP pipeline model |
+| [Reality Development Kit](https://github.com/n64brew/realitydevkit), commit `9f395229289d958aa879eb2206f86d0891c6b18e`, successor of [libdragon](https://github.com/DragonMinded/libdragon) | N64brew, Jennifer Taylor, Giovanni Bajo and others | Unlicense | everything that talks to the N64. Not in this repository |
+
+[Nuked-OPN2](https://github.com/nukeykt/Nuked-OPN2) (LGPL-2.1-or-later) and [Genesis Plus GX](https://github.com/ekeeke/Genesis-Plus-GX) (non-commercial license) were used as references, as separate programs. None of their code is here.
+
+## License
+
+MIT, see [LICENSE](LICENSE), Copyright (c) 2026 kenbam. The parts in the table keep their own licenses.

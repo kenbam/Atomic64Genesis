@@ -1,0 +1,580 @@
+#include "md.h"
+#include <string.h>
+#include <stddef.h>
+#ifdef Z80JIT
+#include "z80/z80jit.h"
+#endif
+
+md_t md __attribute__((aligned(8192)));
+#ifdef N64
+_Static_assert(offsetof(md_t, reg) == 0x2700 && offsetof(md_t, rmap) == 0x2E00 && offsetof(md_t, wmap) == 0x4760, "see md.h");
+#endif
+bool md_mix;
+uint32_t (*md_clock)(void);
+uint32_t md_time_z80;
+
+#define RD16(p, a) (*(uint16_t *)((p) + (a)))
+#ifdef N64
+#define core_init n64z80_init
+#define core_run n64z80_run
+#else
+#define core_init z80_init
+#define core_run z80_run
+void z80_set_trap(uint32_t pc);
+#define n64z80_set_trap z80_set_trap
+#define n64z80_set_wmap(m) ((void)(m))
+#endif
+static uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
+
+/* ---- Sound chip: busy time and timers. One step of its timers is 1008 clocks. ---- */
+/* Up to when a status read needs no timer */
+static void fm_quiet(void) {
+    int n = 0x100000;
+    if ((md.fm_mode & 1) && md.ta < n) n = md.ta;
+    if ((md.fm_mode & 2) && md.tb < n) n = md.tb;
+    md.fm_quiet = md.fm_at + (n - 1) * 1008;
+}
+static void fm_advance(uint32_t t) {
+    int32_t d = t - md.fm_at;
+    if (d <= 0) return;
+    int n = (d + 1007) / 1008;
+    md.fm_at += n * 1008;
+    if (md.fm_mode & 1) {
+        md.ta -= n;
+        while (md.ta <= 0) { md.ta += md.ta_from; if (md.fm_mode & 4) md.fm_status |= 1; }
+    }
+    if (md.fm_mode & 2) {
+        md.tb -= n;
+        while (md.tb <= 0) { md.tb += md.tb_from; if (md.fm_mode & 8) md.fm_status |= 2; }
+    }
+    fm_quiet();
+}
+
+#ifndef N64
+void (*md_heard)(uint32_t t, int port, uint32_t v);     /* the PC version compares every write */
+#endif
+/* Up to three frames wait for the RSP and two for room in the ring, while the next one is written. It reads in pieces of 64 bytes, also behind the end */
+enum { LISTS = 6 };
+static uint32_t lists[LISTS][2][SOUND_MAX + 16] __attribute__((aligned(16)));
+static void lists_next(void) {
+    static int set;
+    set = (set + 1) % LISTS;
+    md.samples = lists[set][0]; md.notes = lists[set][1];
+    md.sample_n = md.note_n = 0;
+}
+/* The two processors take turns, so a write may come after a later one of the other */
+static void sound_add(uint32_t *list, uint32_t *n, uint32_t w, int shift) {
+    if (*n == SOUND_MAX) { md.lost++; return; }
+    int i = (*n)++;
+    for (; i > 0 && list[i - 1] >> shift > w >> shift; i--) list[i] = list[i - 1];
+    list[i] = w;
+}
+/* A write to a register of the YM2612, which is in fm_reg, or with port 0 to the PSG */
+static inline void fm_note(uint32_t t, int port, uint32_t v) {
+#ifndef N64
+    if (md_heard) md_heard(t - md.frame_at, port, v);
+#endif
+    t -= md.frame_at;
+    if ((int32_t)t < 0) t = 0;
+    if (t >> 20) t = 0xFFFFF;
+    if (port && md.fm_reg == 0x2A) sound_add(md.samples, &md.sample_n, t << 8 | (v & 0xFF), 8);
+    else sound_add(md.notes, &md.note_n, t >> 5 << 17 | (port ? md.fm_reg : 0x1FF) << 8 | (v & 0xFF), 17);
+}
+
+/* The tests: this frame's lists go into sound_hash */
+void md_sound_check(void) {
+    uint32_t h = md.sound_hash ^ md.sample_n << 16 ^ md.note_n;
+    for (uint32_t i = 0; i < md.sample_n; i++) h = (h ^ md.samples[i]) * 16777619u;
+    for (uint32_t i = 0; i < md.note_n; i++) h = (h ^ md.notes[i]) * 16777619u;
+    md.sound_hash = h;
+    md.dac_writes += md.sample_n;
+}
+
+static inline uint32_t busy_until(uint32_t t) { return (t + 41) / 42 * 42 + 32 * 42; }
+
+static void fm_write(uint32_t t, int port, uint8_t v) {
+    if (!(port & 1)) { md.fm_reg = (port & 2) << 7 | v; return; }
+    fm_note(t, port, v);
+    md.fm_busy = busy_until(t);
+    if (md.fm_reg - 0x24 > 3u) return;
+    /* Only these need the timers as they are now. After all others the next one or a status read catches up */
+    fm_advance(t);
+    int now = 1024 - md.ta_from;
+    switch (md.fm_reg) {
+    case 0x24: md.ta_from = 1024 - ((now & 3) | v << 2); break;
+    case 0x25: md.ta_from = 1024 - ((now & 0x3FC) | (v & 3)); break;
+    case 0x26: md.tb_from = (256 - v) * 16; break;
+    case 0x27:
+        if ((v & 1) && !(md.fm_mode & 1)) md.ta = md.ta_from;
+        if ((v & 2) && !(md.fm_mode & 2)) md.tb = md.tb_from;
+        if (v & 0x10) md.fm_status &= ~1;
+        if (v & 0x20) md.fm_status &= ~2;
+        md.fm_mode = v;
+        fm_quiet();
+        break;
+    }
+}
+
+static uint8_t fm_read(uint32_t t) {
+    fm_advance(t);
+    return md.fm_status | ((int32_t)(md.fm_busy - t) > 0 ? 0x80 : 0);
+}
+
+/* ---- Z80 ---- */
+static inline uint32_t z_time(void) { return md.z_from + 15 * (uint32_t)md.z.cyc; }
+
+static void map_bank(void) {
+    uint32_t b = md.bank < md.rom_size ? md.bank : 0;
+    for (int p = 0x80; p < 0x100; p++) md.rmap[p] = (uintptr_t)(md.rom8 + b) - 0x8000;
+    md.mapped = md.bank;
+}
+/* While a DMA may hold the bus, the Z80 reads through a second table in which the cartridge is missing. Every read then asks md_z80_read. */
+static inline void hold(bool on) { md.held = on; md.z.rmap = on || md.bank != md.mapped ? md.rheld : md.rmap; }
+
+uint8_t md_z80_read(uint16_t a) {
+    if (a < 0x8000) return a < 0x6000 ? fm_read(z_time()) : 0xFF;
+    /* The first read of the cartridge since a DMA began or the bank changed. Its three extra cycles are already counted. */
+    int32_t wait = md.held ? (int32_t)(md.bus_until - (z_time() - 45)) : 0;
+    if (md.bank != md.mapped) map_bank();
+    hold(false);
+    if (wait > 0) {
+        int n = (wait + 14) / 15;
+        md.z.cyc += n;
+        md.z_from -= 15 * n - wait;
+    }
+    return *(const uint8_t *)(md.rmap[a >> 8] + a);
+}
+#ifdef Z80JIT_CHECK
+void md_check_hold(bool on, uint32_t wait) { hold(on); md.bus_until = z_time() + wait; }
+#endif
+/* The same for a write, which waits and costs three cycles more */
+static void z_bus(void) {
+    int32_t wait = md.held ? (int32_t)(md.bus_until - z_time()) : 0;
+    md.z_from += (wait > 0 ? wait : 0) + 45;
+}
+
+static void z_write(void *u, uint16_t a, uint8_t v) {
+    if (a < 0x4000) {
+        uint8_t *p = &md.zram[a & 0x1FFF];
+        if (*p == v) return;
+        *p = v;
+#ifdef Z80JIT
+        z80jit_wrote(a & 0x1FFF);
+#endif
+    }
+    else if (a < 0x6000) fm_write(z_time(), a & 3, v);
+    else if (a < 0x6100) { md.bank = (md.bank >> 1 | (uint32_t)(v & 1) << 23) & 0xFF8000; hold(md.held); }     /* nine writes a bit each: mapped at the next read */
+    else if (a >= 0x7F00) z_bus();
+    if (a >= 0x7F00 && a < 0x7F20 && (a & 0x18) == 0x10) fm_note(z_time(), 0, v);     /* the PSG */
+}
+static uint8_t z_read(void *u, uint16_t a) { return md_z80_read(a); }
+static uint8_t z_in(z80 *z, uint16_t port) { return 0xFF; }
+static void z_out(z80 *z, uint16_t port, uint8_t v) {}
+
+/* LOWER BOUND ONLY, not for the emulator. Contra mixes up to three samples from 05C5 to 0637, one value a turn, until timer A runs
+   out. Whole turns are done here, except one that ends a sample, meets the timer, or passes `until`. */
+#define MIX_HEAD 0x5C5
+#define MIX_SUM 0xEFCA5FF7u          /* of the 14 bytes there */
+static bool is_mix(void) {
+    uint32_t h = 2166136261u;
+    for (int i = 0; i < 14; i++) h = (h ^ md.zram[MIX_HEAD + i]) * 16777619u;
+    return h == MIX_SUM;
+}
+static inline uint8_t z_peek(uint16_t a) { return *(uint8_t *)(md.rmap[a >> 8] + a); }
+
+static void mix(uint32_t until_cyc) {
+    z80 *z = &md.z;
+    if (md.held || md.bank != md.mapped || md.fm_reg != 0x2A || !is_mix()) return;
+    int c = z->c, turns = 0, v = 0;
+    uint16_t p1 = z->d_ << 8 | z->e_, p2 = z->b_ << 8 | z->c_, p3 = z->d << 8 | z->e;
+    #define TABLE(a) (md.zram[a] | md.zram[(a) + 1] << 8)
+    uint16_t t1 = TABLE(0x5D5), t2 = TABLE(0x5E9), t3 = TABLE(0x609);
+    uint32_t cyc = z->cyc, t = z_time();
+    if ((md.fm_mode & 5) != 5) return;
+    fm_advance(t);
+    if (md.fm_status & 1) return;
+    uint32_t full = md.fm_at + (md.ta - 1) * 1008;      /* the timer's flag is up after this */
+    unsigned r = z->r;
+    /* A read from the cartridge costs the Z80 three cycles more */
+    #define MORE(a) (3 * ((a) >> 15))
+    #define LOUD(p, t) do { s = z_peek(p); if (s == 0x80) goto out; at = (t & 0xFF00) | ((t + s) & 0xFF); s = (int8_t)z_peek(at); n += MORE(p) + MORE(at); } while (0)
+    #define ADD() do { v = (int8_t)v + s; n += 14; k += 2; if (v > 127) { v = 127; n += 27; k += 3; } else if (v < -128) { v = -127; n += 17; k += 2; } } while (0)
+    for (;;) {
+        int n = 18, k = 3, s;                           /* cycles and instructions */
+        uint16_t at;
+        v = 0;
+        if (c & 2) { LOUD(p1, t1); v = s; n += 7 + 4+7+6+4 + 7+7 + 10+4+4+7 + 4; k += 12; } else { n += 12 + 60; k += 7; }
+        n += 11; k += 2;
+        if (c & 4) { LOUD(p2, t2); n += 7 + 4+7+6+4 + 7+7 + 10+4+4+7 + 4; k += 11; ADD(); k += 1; } else { n += 12 + 50; k += 6; }
+        n += 11; k += 2;
+        if (c & 1) { LOUD(p3, t3); n += 7 + 7+6 + 7+7 + 10+4+4+7 + 4; k += 9; ADD(); k += 1; } else { n += 12 + 60 + 4; k += 8; }
+        /* ld a,b; xor 80; ld hl; bit 7,(hl) and jr; ld (hl),2A; bit and jr; ld (4001),a; ld hl; bit 0,(hl); jp z */
+        uint32_t end = cyc + n + 4+7+10 + 12+7 + 10 + 12+7 + 13 + 10 + 12 + 10;
+        k += 15;                                        /* R counts BIT twice */
+        if ((int32_t)(end - until_cyc) >= 0 || (int32_t)(md.z_from + 15 * (end - 10) - full) > 0
+            || (int32_t)(md.fm_busy - (md.z_from + 15 * (end - 81))) > 0) break;
+        uint32_t w = md.z_from + 15 * (end - 32);
+        v = (v & 0xFF) ^ 0x80;
+        fm_note(w, 1, v);
+        md.fm_busy = busy_until(w);
+        p1 += c >> 1 & 1; p2 += c >> 2 & 1; p3 += c & 1;
+        cyc = end; r += k; turns++;
+        z->a = v;
+    }
+out:
+    if (!turns) return;
+    md.mixed += turns;
+    z->cyc = cyc;
+    z->r = (z->r & 0x80) | (r & 0x7F);
+    z->d_ = p1 >> 8; z->e_ = p1; z->b_ = p2 >> 8; z->c_ = p2; z->d = p3 >> 8; z->e = p3;
+    z->b = z->a ^ 0x80; z->h = 0x40; z->l = 0;
+    z->f = 0x54 | (z->a & 0x28);
+    z->mem_ptr = MIX_HEAD;
+}
+
+static void z_run(uint32_t t) {
+    if (md.zstate != 1) return;
+    int32_t left = t - z_time();
+    if (left <= 0) return;
+    uint32_t c0 = md_clock ? md_clock() : 0;
+    uint32_t until = md.z.cyc + (left + 14) / 15;
+    uint16_t last;
+    n64z80_set_wmap(md.wmap);
+    n64z80_set_trap(md_mix ? MIX_HEAD : 0x10000);
+#ifdef Z80JIT
+    z80jit_use(!md_mix);
+#endif
+    while ((int32_t)(until - (uint32_t)md.z.cyc) > 0) {
+        if (md_mix && md.z.pc == MIX_HEAD) mix(until);
+        core_run(&md.z, until, &last);
+#ifdef STEPS
+        void watch(const char *);
+        watch("Z80");
+#endif
+    }
+    if (md_clock) md_time_z80 += md_clock() - c0;
+}
+
+static void z_reset(void) {
+    z80 *z = &md.z;
+    z->pc = 0; z->i = z->r = 0; z->iff1 = z->iff2 = 0; z->interrupt_mode = 0; z->events = 0; z->ev_mask = 0;
+    md.fm_mode = md.fm_status = 0; md.fm_busy = 0; fm_quiet();
+}
+
+static void z_control(int state, uint32_t t) {
+    if (state == md.zstate) return;
+    z_run(t);
+    bool ran = md.zstate == 1;
+    if ((state & 1) && !(md.zstate & 1)) z_reset();
+    md.zstate = state;
+    if (state == 1 && !ran) md.z_from = (t + 14) / 15 * 15 - 15 * (uint32_t)md.z.cyc;
+}
+
+/* ---- Picture chip ---- */
+static void irq(void) { cpu68_irq(md.vint && (md.reg[1] & 0x20) ? 6 : md.hint && (md.reg[0] & 0x10) ? 4 : 0); }
+int md_irq_ack(int level) {
+    if (level == 6) md.vint = md.f_flag = false; else md.hint = false;
+    irq();
+    return 0;
+}
+
+/* BBB0GGG0RRR0 as the N64 wants it */
+static uint16_t color(uint32_t v) { return (v & 14) << 12 | (v >> 5 & 7) << 8 | (v >> 9 & 7) << 3 | 1; }
+
+/* The lines up to the one at time `t` have the vertical scroll there is now */
+static void lines_to(uint32_t t) {
+    int l = (int)((t - md.frame_at) / LINE) - 38 + 1;
+    if (l > 224) l = 224;
+    while (md.lines_done < l) { md.line_vs[md.lines_done][0] = md.vsram[0]; md.line_vs[md.lines_done++][1] = md.vsram[1]; }
+}
+static void put(uint32_t v) {
+    uint32_t a = md.addr;
+    switch (md.code & 15) {
+    case 1:
+        if (a & 1) v = (v >> 8 | v << 8) & 0xFFFF;
+        RD16(md.vram, a & 0xFFFE) = v;
+        md.tile_new[a >> 5] = 1;
+        break;
+    case 3: md.cram[a >> 1 & 63] = v; md.color[a >> 1 & 63] = color(v); break;
+    case 5: md.vsram[a >> 1 & 63] = v; break;
+    }
+    md.addr = (a + md.reg[15]) & 0xFFFF;
+}
+static void put8(uint32_t a, uint8_t v) {
+    uint16_t *w = &RD16(md.vram, a & 0xFFFE);
+    *w = a & 1 ? (*w & 0xFF00) | v : (*w & 0xFF) | v << 8;
+    md.tile_new[a >> 5] = 1;
+}
+
+/* How long the chip needs for so many places from time `t` */
+enum { VIDEO, COLORS };
+static uint32_t dma_time(uint32_t places, uint32_t t, int kind) {
+    bool wide = md.reg[12] & 1;
+    uint32_t slow = wide ? 18 : 16, fast = kind == COLORS ? wide ? 198 : 161 : wide ? 204 : 166, spent = 0;
+    if (!(md.reg[1] & 0x40)) return places * LINE / fast;
+    for (;;) {
+        uint32_t in = t + spent - md.frame_at, rate = fast, left;
+        if (in >= FRAME) in -= FRAME;
+        if (in < 37 * LINE) left = 37 * LINE - in; else { left = FRAME - in; rate = slow; }
+        uint32_t can = left * rate / LINE;
+        if (places <= can) return spent + places * LINE / rate;
+        places -= can;
+        spent += left;
+    }
+}
+
+static void dma(uint32_t t) {
+    uint32_t n = md.reg[19] | md.reg[20] << 8;
+    if (!n) n = 0x10000;
+    if (md.reg[23] >> 6 == 2) { md.fill = true; return; }
+    if (md.reg[23] >> 6 == 3) {
+        uint32_t from = md.reg[21] | md.reg[22] << 8;
+        md.dma_until = t + dma_time(2 * n, t, VIDEO);
+        for (; n--; from = (from + 1) & 0xFFFF) {
+            uint16_t w = RD16(md.vram, from & 0xFFFE);
+            put8(md.addr, from & 1 ? w : w >> 8);
+            md.addr = (md.addr + md.reg[15]) & 0xFFFF;
+        }
+        return;
+    }
+    uint32_t from = (md.reg[21] | md.reg[22] << 8 | (uint32_t)md.reg[23] << 16) << 1, to = from + 2 * n;
+    bool video = (md.code & 15) == 1, ram = from >= 0xE00000;
+    md.dma_words += n;
+    uint32_t busy = dma_time(video ? 2 * n : n, t, video ? VIDEO : COLORS);
+    if ((md.code & 15) == 5) lines_to(t);
+    z_run(t);
+    md.bus_until = t + busy;
+    hold(true);
+    cpu68_stall(busy);
+    const uint8_t *s = ram ? md.ram : md.rom;
+    uint32_t mask = ram ? 0xFFFF : 0x3FFFFF;
+    from &= mask;
+    if (video && md.reg[15] == 2 && !(md.addr & 1) && md.addr + 2 * n <= 0x10000 && from + 2 * n <= (ram ? 0x10000 : md.rom_size)) {
+        memcpy(md.vram + md.addr, s + from, 2 * n);
+        for (uint32_t i = md.addr >> 5; i <= (md.addr + 2 * n - 1) >> 5; i++) md.tile_new[i] = 1;
+        md.addr = (md.addr + 2 * n) & 0xFFFF;
+    } else for (; n--; from = (from + 2) & mask) put(ram || from < md.rom_size ? RD16(s, from) : 0);
+    to >>= 1;
+    md.reg[19] = md.reg[20] = 0; md.reg[21] = to; md.reg[22] = to >> 8;
+}
+
+static inline uint32_t line_of(uint32_t t) { return (t - md.frame_at) / LINE; }
+
+static void control(uint32_t w, uint32_t t) {
+    if (md.second) {
+        md.second = false;
+        md.latch = (w & 3) << 14;
+        md.addr = md.latch | (md.addr & 0x3FFF);
+        md.code = (md.code & 3) | (w >> 2 & 0x3C);
+        if ((md.code & 0x20) && (md.reg[1] & 0x10)) dma(t);
+    } else if ((w & 0xC000) == 0x8000) {
+        int r = w >> 8 & 31;
+        if (r > 23) return;
+        uint8_t old = md.reg[r];
+        md.reg[r] = w;
+        if (r < 19 && old != (uint8_t)w) md.reg_log[md.regs++ & 1023] = line_of(t) << 16 | r << 8 | (w & 0xFF);
+        if (r < 2 && ((old ^ w) & (r ? 0x20 : 0x10))) irq();
+    } else {
+        md.second = true;
+        md.addr = md.latch | (w & 0x3FFF);
+        md.code = (md.code & 0x3C) | w >> 14;
+    }
+}
+
+static uint32_t status(uint32_t t) {
+    uint32_t in = t - md.frame_at, s = 0x3600;
+    if (in >= FRAME) in -= FRAME;
+    uint32_t h = in % LINE;
+    if (md.f_flag) s |= 0x80;
+    if (in < 37 * LINE || !(md.reg[1] & 0x40)) s |= 8;
+    if (h >= 280 && h < 860) s |= 4;
+    if ((int32_t)(md.dma_until - t) > 0) s |= 2;
+    md.second = false;
+    md.status_reads++;
+    return s;
+}
+
+static void data(uint32_t v, uint32_t t) {
+    md.second = false;
+    if ((md.code & 15) == 5) lines_to(t), md.reg_log[md.regs++ & 1023] = line_of(t) << 16 | 0x8000 | (md.addr & 0x7E) << 7;
+    put(v);
+    if (!md.fill) return;
+    uint32_t n = md.reg[19] | md.reg[20] << 8;
+    if (!n) n = 0x10000;
+    md.fill = false;
+    uint32_t before = 2 * dma_time(1, t, VIDEO);        /* the write that started it goes first */
+    md.dma_until = t + before + dma_time(n, t + before, VIDEO);
+    for (; n--; md.addr = (md.addr + md.reg[15]) & 0xFFFF) put8(md.addr ^ 1, v >> 8);
+    md.reg[19] = md.reg[20] = 0;
+}
+
+/* ---- Accesses of the 68000 outside its two memories ---- */
+static uint8_t pad(int port) {
+    if (port == 2) return md.io[3] | 0x7F;
+    int d = md.io[1 + port], c = md.io[4 + port], b = port ? 0 : md.pad;    /* up down left right B C A start */
+    int high = c & 0x40 ? d & 0x40 : 0x40;
+    int in = high ? 0x40 | (~b & 0x3F) : (~b & 3) | (~b >> 2 & 0x30);
+    return (d & (c | 0x80)) | (in & ~c & 0x7F);
+}
+
+uint32_t md_read(uint32_t a, int size) {
+    uint32_t t = cpu68_time(), v = 0;
+    if (a >= 0xC00000 && a < 0xE00000) {
+        if ((a & 0x1C) == 4) v = status(t);
+        else if ((a & 0x1C) == 8) { uint32_t l = line_of(t) + 224; if (l >= 262) l -= 262; if (l > 234) l -= 6; v = (l & 0xFF) << 8 | (t - md.frame_at) % LINE / 14; }
+        return size == 2 ? v : a & 1 ? v & 0xFF : v >> 8;
+    }
+    if (a >= 0xA00000 && a < 0xA10000) {
+        if (md.zstate != 3) return 0;
+        a &= 0x7FFF;
+        v = a < 0x4000 ? md.zram[a & 0x1FFF] : a < 0x6000 ? fm_read(t) : 0xFF;
+        return size == 2 ? v * 0x101 : v;
+    }
+    if (a >= 0xA10000 && a < 0xA10020) { int r = a >> 1 & 15; v = r >= 1 && r <= 3 ? pad(r - 1) : md.io[r]; return size == 2 ? v * 0x101 : v; }
+    if ((a & 0xFFFF00) == 0xA11100) return md.zstate == 3 ? 0 : size == 2 ? 0x100 : 1;
+    return 0;
+}
+
+void md_write(uint32_t a, uint32_t v, int size) {
+    uint32_t t = cpu68_time();
+    if (a >= 0xC00000 && a < 0xE00000) {
+        md.port_writes++;
+        v = size == 1 ? (v & 0xFF) * 0x101 : v & 0xFFFF;
+        if ((a & 0x1C) == 0) data(v, t);
+        else if ((a & 0x1C) == 4) control(v, t);
+        else if ((a & 0x18) == 0x10) fm_note(t, 0, v & 0xFF);
+        return;
+    }
+    uint8_t b = size == 2 ? v >> 8 : v;
+    if (a >= 0xA00000 && a < 0xA10000) {
+        if (md.zstate != 3) return;
+        a &= 0x7FFF;
+        if (a >= 0x4000 && a < 0x6000) fm_write(t, a & 3, b); else z_write(0, a, b);
+        return;
+    }
+    if (a >= 0xA10000 && a < 0xA10020) { md.io[a >> 1 & 15] = v; return; }
+#ifdef BUSLOG
+    extern void md_bus_note(uint32_t at, int v);
+    if ((a & 0xFFFF00) == 0xA11100 && md.frame < 52) md_bus_note(t - md.frame_at, b & 1);
+#endif
+    if ((a & 0xFFFF00) == 0xA11100) z_control((md.zstate & 1) | (b & 1) << 1, t);
+    if ((a & 0xFFFF00) == 0xA11200) z_control((md.zstate & 2) | (b & 1), t);
+}
+
+/* ---- One frame ---- */
+/* The clock has 32 bits and would run over after 80 seconds. It goes back in time, by a multiple of everything that is counted in steps
+   (64, 15 and 1008). Times long past come along, or they would lie in the future one day. */
+#ifndef CLOCK_BACK
+#define CLOCK_BACK (20160u * 53000)
+#endif
+_Static_assert(CLOCK_BACK % 20160 == 0, "see above");
+static void clock_back(void) {
+    uint32_t *past[3] = {&md.dma_until, &md.bus_until, &md.fm_busy};
+    for (int i = 0; i < 3; i++) if ((int32_t)(*past[i] - md.frame_at) < -(int32_t)FRAME) *past[i] = md.frame_at - FRAME;
+    fm_advance(md.frame_at - FRAME);
+    if (md.frame_at < CLOCK_BACK + FRAME) return;
+    for (int i = 0; i < 3; i++) *past[i] -= CLOCK_BACK;
+    md.frame_at -= CLOCK_BACK;
+    md.fm_at -= CLOCK_BACK;
+    md.z_from += 15 * (uint32_t)md.z.cyc - CLOCK_BACK;
+    md.z.cyc = 0;
+    fm_quiet();
+    cpu68_shift(CLOCK_BACK);
+}
+
+/* With sound the RSP and the audio output want something every few milliseconds */
+static void run68(uint32_t until) {
+#ifdef SOUND
+    static uint32_t last;
+    if ((int32_t)(last - md.frame_at) < 0 || last - md.frame_at > FRAME) last = md.frame_at;
+    while ((int32_t)(until - last) > (int32_t)(56 * LINE)) { last += 56 * LINE; cpu68_run(last); md_poll(); }
+#endif
+    cpu68_run(until);
+}
+void md_frame(uint16_t buttons) {
+    uint32_t f = md.frame_at, v = f + ((md.reg[12] & 1) ? 788 : 770);
+    md.pad = buttons;
+#ifdef Z80JIT
+    z80jit_budget = 1;
+#endif
+#ifdef JIT68
+    extern uint32_t jit68_frame; jit68_frame = 0;
+#endif
+    md.regs = md.lines_done = 0;
+    lists_next();
+    if (md.hcount == 0) { md.hint = true; irq(); }
+    cpu68_run(v);
+    z_run(v);
+    md.vint = md.f_flag = true;
+    irq();
+    md.z.irq_line = 1; md.z.int_data = 0xFF;
+    cpu68_run(f + LINE);
+    z_run(f + LINE);
+    md.z.irq_line = 0; md.z.int_pending = 0;
+    run68(f + 37 * LINE);
+    md.hcount = md.reg[10];
+    for (int line = 0; line < 224; ) {
+        int next = line + md.hcount;
+        if (next >= 224) { md.hcount -= 224 - line; break; }
+        run68(f + (38 + next) * LINE);
+        md.hcount = md.reg[10];
+        md.hint = true;
+        irq();
+        line = next + 1;
+    }
+    run68(f + FRAME);
+    z_run(f + FRAME);
+    lines_to(f + FRAME - 1);
+    md.frame_at += FRAME;
+    md.frame++;
+    clock_back();
+}
+
+void md_start(const uint8_t *s, uint8_t *rom, const uint8_t *rom8, uint32_t rom_size, uint8_t *ram, uint8_t *vram) {
+    uint32_t w[START_WORDS];
+    for (int i = 0; i < START_WORDS; i++) w[i] = be32(s + 4 * i);
+    s += 4 * START_WORDS;
+    memset(&md, 0, sizeof md);
+#ifdef START_AT
+    /* For clocks.sh: every clock starts this far in, shortly before it runs over */
+    _Static_assert(START_AT % 20160 == 0, "see CLOCK_BACK");
+    md.frame_at = md.dma_until = md.bus_until = START_AT;
+    w[23] += START_AT; w[45] += START_AT; w[96] += START_AT; w[97] += START_AT;
+#endif
+    md.rom = rom; md.rom8 = rom8; md.rom_size = rom_size; md.ram = ram; md.vram = vram;
+    #define WORDS(to, n) for (int i = 0; i < (n); i += 2, s += 2) *(uint16_t *)((uint8_t *)(to) + i) = s[0] << 8 | s[1]
+    WORDS(ram, 0x10000);
+    memcpy(md.zram, s, 0x2000); s += 0x2000;
+    WORDS(vram, 0x10000); WORDS(md.cram, 0x80); WORDS(md.vsram, 0x80);
+    /* The recording has the colors packed as BBBGGGRRR */
+    for (int i = 0; i < 64; i++) { uint32_t v = md.cram[i]; md.cram[i] = v = (v & 0x1C0) << 3 | (v & 0x38) << 2 | (v & 7) << 1; md.color[i] = color(v); }
+    core_init(&md.z);
+    z80 *z = &md.z;
+    #define TWO(h, l, x) (z->h = (x) >> 8, z->l = (x))
+    z->pc = w[24]; z->sp = w[25];
+    TWO(a, f, w[26]); TWO(b, c, w[27]); TWO(d, e, w[28]); TWO(h, l, w[29]); z->ix = w[30]; z->iy = w[31]; z->mem_ptr = w[32];
+    TWO(a_, f_, w[33]); TWO(b_, c_, w[34]); TWO(d_, e_, w[35]); TWO(h_, l_, w[36]);
+    z->r = w[37]; z->iff1 = w[38]; z->iff2 = w[39]; z->halted = w[40]; z->interrupt_mode = w[41]; z->i = w[42];
+    z->evm_int = z->evm_line = w[38] ? 0xFF : 0;
+    z->read_byte = z_read; z->write_byte = z_write; z->port_in = z_in; z->port_out = z_out; z->rmap = md.rmap;
+    md.z_from = w[45]; z->cyc = 0;
+    md.bank = w[46]; md.zstate = w[47];
+    for (int p = 0; p < 0x40; p++) md.rmap[p] = (uintptr_t)md.zram - (p & 0x20) * 256, md.wmap[p] = md.rmap[p];
+#ifdef N64
+    for (int p = 0x40; p < 0x80; p++) md.rmap[p] = 0xFE000000u;     /* no memory here: the read traps, see io.S */
+#endif
+#ifdef Z80JIT
+    z80jit_init(&md.z, md.zram, md.wmap);
+#endif
+    memcpy(md.rheld, md.rmap, sizeof md.rheld);
+    for (int p = 0x80; p < 0x100; p++) md.rheld[p] = md.rheld[0x40];
+    map_bank();
+    hold(false);
+    for (int i = 0; i < 24; i++) md.reg[i] = w[48 + i];
+    md.f_flag = w[80] >> 7 & 1; md.addr = w[81]; md.code = w[82]; md.second = w[83]; md.latch = w[84];
+    md.hint = w[87] != 0; md.vint = w[88] != 0; md.hcount = w[89];
+    md.ta = w[90]; md.ta_from = 1024 - w[91]; md.fm_mode = w[92]; md.fm_status = w[93]; md.tb = w[94]; md.tb_from = w[95] ? w[95] : 4096;     /* 0 at power-on: never set, the longest */
+    md.fm_at = w[96]; md.fm_busy = w[97]; md.fm_reg = 0x2A; fm_quiet();
+    for (int i = 0; i < 16; i++) md.io[i] = w[100 + i];
+    cpu68_start(w + 4);
+}
