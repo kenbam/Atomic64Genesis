@@ -2,7 +2,7 @@
 
 A Sega Genesis emulator for the Nintendo 64. It is made for a SummerCart64. Other flashcarts are untested.
 
-**It is a work in progress.** One game, Contra: Hard Corps, has been tested at length. Three-button pads work. Nothing is saved. No game is included, and there is no download.
+**It is a work in progress.** One game, Contra: Hard Corps, has been tested at length, and 533 games ran for about 45 seconds each in an N64 emulator. 526 of them started. Three-button pads work. Games with a battery save. No game is included, and there is no download.
 
 ## What it measured
 
@@ -28,11 +28,13 @@ You need the toolchain of the [Reality Development Kit](https://github.com/n64br
     export N64_INST=/path/to/the/rdk/toolchain
     make GAME=/path/to/game.md
 
-`make` alone builds the player, `n64/atomic64genesis.z64`. One file is enough for all games: a menu loads the player to the start of the cartridge's memory and the game, as it is, to 0x200000. The player finds it there and starts it like at power on. It writes nothing to the cartridge.
+`make` alone builds the player, `n64/atomic64genesis.z64`. One file is enough for all games: a menu loads the player to the start of the cartridge's memory and the game, as it is, to 0x200000. The player finds it there and starts it like at power on. A menu can write `GSIZ` and the size of the file as a 32-bit number to 0x1FFFF0. Without it the size comes from the game's header.
+
+Saves are in the 32 KB of SRAM of the N64 cartridge. The player writes them there half a second after the game's last change, and does nothing else to the cartridge.
 
 With `GAME=` the build also makes `genesis.z64`, the player with that game behind it, for those without such a menu. `tools/mkrom.py` does the same without a build.
 
-A game can be a plain ROM (`.md`, `.bin`, `.gen`) or an `.smd` file, and at most 2 MB. For no game, a larger one or something else, the player shows a page that says so.
+A game can be a plain ROM (`.md`, `.bin`, `.gen`) or an `.smd` file, and at most 4 MB. For no game, a larger one or something else, the player shows a page that says so.
 
 Start `genesis.z64` from a SummerCart64, or in an emulator. Controls: the stick or D-pad, A is C, B is B, Z, L or R is A, Start is Start.
 
@@ -50,11 +52,13 @@ Start `genesis.z64` from a SummerCart64, or in an emulator. Controls: the stick 
 
 ## What is missing
 
-- Games of more than 2 MB, and bank switching.
-- The player knows a game that is too large by its header. A few headers are wrong: such a large game may start and stop later, and a small one may be refused.
+- Games of more than 4 MB, and bank switching.
+- Shadow and highlight, and scrolling by columns.
 - Three-button pads only, for one player. No six-button pad, mouse or light gun.
-- No saves of any kind, no cartridge RAM.
-- Only Contra: Hard Corps was played at length. Other games have only been looked at for a few seconds.
+- Saves of games of more than 2 MB, and of cartridges with serial memory that isn't wired like Sega's own, such as those of Acclaim. Four games of Acclaim don't start without it. Buck Rogers doesn't either.
+- QuackShot in its later version, whose cartridge is wired differently.
+- NHL 96 stops with an error.
+- Many games leave out pictures when they are busy.
 - Some YM2612 features no tested game uses: the envelope shapes of registers 90 to 9E, the test registers, and timer A pressing keys of voice 3.
 - The longest run with sound on a console was 116 seconds.
 - On an Analogue 3D an earlier build stopped with an error a few seconds after the start. On an N64 the same file runs. The cause is not known.
