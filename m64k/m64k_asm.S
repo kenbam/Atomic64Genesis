@@ -1289,6 +1289,9 @@ rmw_no_ea:
     lw t3, rmw_table(t3)
     jr t3                     # jump to the rmw function
     nop
+rmw_eadst_one:                # for operations without a second operand: the read below must not follow an old pointer
+    j rmw_eadst
+    move dptr, ctx
     .set reorder
 rmw8_easrc:
     li rmw_bitsize, 24
@@ -1677,7 +1680,7 @@ OP(nbcd):
     set_rmw_cyctable rmw_cyctable_decimal+1
     li opsize, 1
     lax rmw_op, op_nbcd_rmwimpl
-    j rmw_eadst
+    j rmw_eadst_one
 OP(abcd):
     set_rmw_cyctable rmw_cyctable_decimal
     li opsize, 1
@@ -2075,7 +2078,7 @@ OP(not):
     beq t0, 0b0100011011, op_mvtsr
     set_rmw_cyctable rmw_cyctable_singleop
     lax rmw_op, op_not_rmwimpl
-    j rmw_eadst
+    j rmw_eadst_one
 op_not_rmwimpl:
     not result, t1
     sll flag_nv, result, rmw_bitsize
@@ -2087,7 +2090,7 @@ OP(neg):
     beq t0, 0b0100010011, op_mvccr
     set_rmw_cyctable rmw_cyctable_singleop
     lax rmw_op, op_neg_rmwimpl
-    j rmw_eadst
+    j rmw_eadst_one
 op_neg_rmwimpl:
     move t0, t1
     li t1, 0
@@ -2098,7 +2101,7 @@ OP(negx):
     beq t0, 0b0100000011, op_mvfsr
     set_rmw_cyctable rmw_cyctable_singleop
     lax rmw_op, op_negx_rmwimpl
-    j rmw_eadst
+    j rmw_eadst_one
 op_negx_rmwimpl:
     move t0, t1
     li t1, 0
@@ -2134,9 +2137,9 @@ asli_start:
     andi t2, 7
     addi t2, 1
     #if M64K_CONFIG_TIMING_ACCURACY >= 0
-    jal_and_j group_shifts_cycles, rmw_eadst
+    jal_and_j group_shifts_cycles, rmw_eadst_one
     #else
-    j rmw_eadst          # call RMW (note opsize=0 in OP(shifts)).
+    j rmw_eadst_one          # call RMW (note opsize=0 in OP(shifts)).
     #endif
 
 OP(lsl): OP(lsr):
@@ -2185,9 +2188,9 @@ group_shifts:
     lw_ctx t2, M64K_OFF_DREGS,t0 #  functions used by immediate shifts.
     andi t2, 63                  # mask the shift amount
     #if M64K_CONFIG_TIMING_ACCURACY >= 0
-    jal_and_j group_shifts_cycles, rmw_eadst  # call RMW (note opsize=0 in OP(shifts))
+    jal_and_j group_shifts_cycles, rmw_eadst_one  # call RMW (note opsize=0 in OP(shifts))
     #else
-    j rmw_eadst
+    j rmw_eadst_one
     #endif
 
 OP(lsl_rmwimpl): # t1=register, t2=shift amount
@@ -2391,7 +2394,7 @@ op_roxm_finish:
 OP(clr):
     set_rmw_cyctable rmw_cyctable_singleop
     lax rmw_op, op_clr_rmwimpl
-    j rmw_eadst                   # run rmw cycle (note: clr does a dummy read on 68000)
+    j rmw_eadst_one                   # run rmw cycle (note: clr does a dummy read on 68000)
 op_clr_rmwimpl:
     li result, 0
     li flag_nv, 0
@@ -4147,6 +4150,7 @@ OP(trap):
 trap:
     use_cycles 30
     jal flush_sr
+    move eaptr, t1                      # the stack gets SR as it was before
     ori t1, SR_SUPERV
     sw_ctx t1, M64K_OFF_SR
     jal reload_stack
@@ -4158,8 +4162,7 @@ trap:
     swl result, 2(t0)
     swr result, 5(t0)
 
-    lw_ctx result, M64K_OFF_SR
-    sh result, 0(t0)
+    sh eaptr, 0(t0)
 
     lw_ctx t1, M64K_OFF_VBR
     sll eaptr32, 2
@@ -4307,6 +4310,7 @@ OP(tas):
     use_cycles_opmask 7<<3, 0<<3, -6
     li opsize, 1                       # TAS is always 8-bit
     lax rmw_op, op_tas_rmwimpl
+    move dptr, ctx
     jal_and_j decode_ea, rmw8_eadst    # decode the EA and run RMW
 op_tas_rmwimpl:
     dsllv flag_zc, t1, rmw_bitsize     # affect Z and C flags

@@ -177,7 +177,9 @@ jit68_next:
      nop
 #endif
     JIT68_FIND 1f
-    b     jit68_bind
+    lui   t0, %hi(jit68_core)   # not to be tied: it wants the address in m_pc, which only this way sets
+    addiu t0, t0, %lo(jit68_core)
+    bne   t2, t0, jit68_bind
      nop
 1:  JIT68_BACK
     j     jit68_look
