@@ -95,7 +95,6 @@
 . = ALIGN(32); */z80jit.o(.text.store_wz) /* at 0x8001B6A0 */
 . = ALIGN(32); */z80jit.o(.text.set) /* at 0x8001B6E0 */
 . = ALIGN(32); */cpu68.o(.text.empty_queue) /* at 0x8001B7E0 */
-. = ALIGN(32); */md.o(.text.md_sound_check) /* at 0x8001B8C0 */
 . = ALIGN(32); */z80jit.o(.text.push.isra.0) /* at 0x8001B980 */
 . = ALIGN(32); */cpu68.o(.text.cpu68_stall) /* at 0x8001BA40 */
 . = ALIGN(32); */z80jit.o(.text.add16.isra.0) /* at 0x8001BA80 */
