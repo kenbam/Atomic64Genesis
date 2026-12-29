@@ -1,13 +1,11 @@
 /* The 68000 on m64k, and what happens at an address without memory */
 #include <rdk.h>
+#include <string.h>
 #include "../md.h"
 #include "../m64k/m64k.h"
 #include "cpu68.h"
 #ifdef JIT68
 #include "../jit68/jit68.h"
-#endif
-#ifdef JIT68_CHECK
-#include "check68.h"
 #endif
 
 extern m64k_t m64k;             /* lies beside the tables of the core, see m64k_asm.S */
@@ -26,7 +24,10 @@ static inline uint32_t clocks(uint32_t c) { return c * 7 + c / 9; }
 static inline int64_t cycles(uint32_t t) { return ((uint64_t)t * 9 + 63) >> 6; }
 
 uint32_t cpu68_time(void) { return clocks(inside ? (uint32_t)goal - live : (uint32_t)m64k.cycles); }
-void cpu68_irq(int level) { m64k_set_irq(&m64k, level); }
+void m64k_once(m64k_t *m, int64_t until);
+static int late;                /* the interrupt to take after one more instruction */
+void cpu68_irq(int level) { if (!late) m64k_set_irq(&m64k, level); }
+void cpu68_irq_late(int level) { if (!late && level > (m64k.sr >> 8 & 7)) { late = level; m64k.slice_break = 1; } else cpu68_irq(level); }
 void cpu68_stall(uint32_t t) { m64k.cycles += (t * 9ull + 63) >> 6; m64k.slice_break = 1; }
 void cpu68_shift(uint32_t t) { m64k.cycles -= t / 64 * 9; }
 static int ack(void *c, int level) { return md_irq_ack(level); }
@@ -53,21 +54,24 @@ void cpu68_run(uint32_t until) {
     goal = cycles(until);
     if (goal <= m64k.cycles) return;
     inside = true;
-#ifdef TRACE68
-    /* The registers after every instruction or two of one frame, for trace68.py */
-    if (md.frame == TRACE68) {
-        int64_t end = goal;
-        while (m64k.cycles < end) {
-            goal = m64k.cycles + 1; m64k_run(&m64k, goal); empty_queue();
-            uint32_t h = 0; for (int i = 0; i < 16; i++) h = (h ^ (i < 8 ? m64k.dregs[i] : m64k.aregs[i - 8])) * 16777619u;
-            debugf("T %lx %lx\n", m64k.pc & 0xFFFFFF, h);
-        }
+    for (int64_t end = goal; m64k.cycles < end; ) {
+        goal = end;
+        m64k_once(&m64k, goal);
+        if (!late) continue;
+        empty_queue();
+#ifdef JIT68
+        extern uint32_t jit68_on; uint32_t on = jit68_on; jit68_on = 0;
+#endif
+        goal = m64k.cycles + 1;
+        m64k_once(&m64k, goal);
+        empty_queue();
+#ifdef JIT68
+        jit68_on = on;
+#endif
+        int level = late;
+        late = 0;
+        if (level > (m64k.sr >> 8 & 7)) m64k_set_irq(&m64k, level); else md_irq();
     }
-#endif
-#ifdef JIT68_CHECK
-    if (check68_look) check68_run(goal); else
-#endif
-    m64k_run(&m64k, goal);
     empty_queue();
     inside = false;
 #ifndef NOWAITS
@@ -179,11 +183,6 @@ uint32_t trap(int64_t *r, uint32_t a, uint32_t at, uint32_t cause) {
 #endif
         return next;
     }
-#ifdef JIT68_CHECK
-    if (op == 0x95B00000 && check68_mode) return next;     /* m64k fetches one instruction more before it stops */
-    if (check68_mode == CHECK_REPLAY || check68_mode == CHECK_RANDOM) { check68_again(op >> 26, a & 0xFFFFFF, v, &r[5]); return next; }
-    int64_t cycles_before = m64k.cycles;
-#endif
     assertf(a >> 24 == 0xFF && inside, "access to %08lx at %08lx", a, at);
     a &= 0xFFFFFF;
     traps68++;
@@ -210,9 +209,6 @@ uint32_t trap(int64_t *r, uint32_t a, uint32_t at, uint32_t cause) {
     case 0x2E: md_write(a - 1, *v & 0xFFFF, 2); break;
     default: assertf(0, "unknown access %08lx at %08lx", op, at);
     }
-#ifdef JIT68_CHECK
-    if (check68_mode == CHECK_RECORD) check68_note(op >> 26, a, *v, r[5], cycles_before);
-#endif
     if (m64k.slice_break) {         /* end the run at the next instruction */
         m64k.slice_break = 0;
         m64k.forced_remaining += (int32_t)r[5];
@@ -233,7 +229,7 @@ uint32_t trap_rom(int64_t *r, uint32_t a, uint32_t at, uint32_t cause) {
 
 void cpu68_start(const uint32_t *w) {
     m64k_init(&m64k);
-    m64k_map_memory(&m64k, 0, 0x200000, md.rom, false);
+    for (uint32_t a = 0; a < md.rom_size; a += 0x80000) m64k_map_memory(&m64k, a, 0x80000, md.rom + a, false);     /* two pages of 256 KB each */
     m64k_map_memory(&m64k, 0xFF0000, 0x10000, md.ram, true);
     m64k_set_hook_irqack(&m64k, ack, NULL);
     for (int i = 0; i < 8; i++) { m64k.dregs[i] = w[i]; m64k.aregs[i] = w[8 + i]; }

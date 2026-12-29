@@ -1,4 +1,5 @@
 #include "md.h"
+#include "save.h"
 #include <string.h>
 #include <stddef.h>
 #ifdef Z80JIT
@@ -271,9 +272,13 @@ static void z_control(int state, uint32_t t) {
 }
 
 /* ---- Picture chip ---- */
-static void irq(void) { cpu68_irq(md.vint && (md.reg[1] & 0x20) ? 6 : md.hint && (md.reg[0] & 0x10) ? 4 : 0); }
-int md_irq_ack(int level) {
-    if (level == 6) md.vint = md.f_flag = false; else md.hint = false;
+static int level(void) { return md.vint && (md.reg[1] & 0x20) ? 6 : md.hint && (md.reg[0] & 0x10) ? 4 : 0; }
+static void irq(void) { cpu68_irq(level()); }
+void md_irq(void) { irq(); }
+/* The chip forgets the higher of the two that wait, whichever one the 68000 has taken */
+int md_irq_ack(int taken) {
+    (void)taken;
+    if (level() == 6) md.vint = md.f_flag = false; else md.hint = false;
     irq();
     return 0;
 }
@@ -286,6 +291,18 @@ static void lines_to(uint32_t t) {
     int l = (int)((t - md.frame_at) / LINE) - 38 + 1;
     if (l > 224) l = 224;
     while (md.lines_done < l) { md.line_vs[md.lines_done][0] = md.vsram[0]; md.line_vs[md.lines_done++][1] = md.vsram[1]; }
+}
+band_t md_band[BANDS];
+int md_bands;
+static int band_from;
+/* The lines up to the one at time `t` have the colors and registers there are now */
+static void band_to(uint32_t t) {
+    int l = (int)((t - md.frame_at) / LINE) - 38 + 1;
+    if (l <= band_from || l > 223 || md_bands == BANDS - 1) return;
+    band_t *b = &md_band[md_bands++];
+    memcpy(b->color, md.color, sizeof b->color);
+    memcpy(b->reg, md.reg, sizeof b->reg);
+    b->to = band_from = l;
 }
 static void put(uint32_t v) {
     uint32_t a = md.addr;
@@ -350,6 +367,7 @@ static void dma(uint32_t t) {
     md.dma_words += n;
     uint32_t busy = dma_time(video ? 2 * n : n, t, video ? VIDEO : COLORS);
     if ((md.code & 15) == 5) lines_to(t);
+    if ((md.code & 15) == 3) band_to(t);
     z_run(t);
     md.bus_until = t + busy;
     hold(true);
@@ -379,9 +397,13 @@ static void control(uint32_t w, uint32_t t) {
         int r = w >> 8 & 31;
         if (r > 23) return;
         uint8_t old = md.reg[r];
+        if (old != (uint8_t)w && (0x62882 >> r & 1)) band_to(t);      /* display on, backdrop, scrolling, window */
         md.reg[r] = w;
         if (r < 19 && old != (uint8_t)w) md.reg_log[md.regs++ & 1023] = line_of(t) << 16 | r << 8 | (w & 0xFF);
-        if (r < 2 && ((old ^ w) & (r ? 0x20 : 0x10))) irq();
+        if (r < 2 && ((old ^ w) & (r ? 0x20 : 0x10))) {
+            /* The 68000 notices an interrupt that waited for this one instruction later. Fatal Rewind needs it */
+            if (w & (r ? 0x20 : 0x10)) cpu68_irq_late(level()); else irq();
+        }
     } else {
         md.second = true;
         md.addr = md.latch | (w & 0x3FFF);
@@ -389,11 +411,13 @@ static void control(uint32_t w, uint32_t t) {
     }
 }
 
+static uint32_t vint_at(void) { return md.frame_at + ((md.reg[12] & 1) ? 788 : 770); }
 static uint32_t status(uint32_t t) {
     uint32_t in = t - md.frame_at, s = 0x3600;
     if (in >= FRAME) in -= FRAME;
     uint32_t h = in % LINE;
-    if (md.f_flag) s |= 0x80;
+    /* A read in the instruction during which the picture ends sees the flag, and the interrupt comes after it. Pac-Man 2 waits for that */
+    if (md.f_flag || (md.before_vint && (int32_t)(t - vint_at()) >= 0)) s |= 0x80;
     if (in < 37 * LINE || !(md.reg[1] & 0x40)) s |= 8;
     if (h >= 280 && h < 860) s |= 4;
     if ((int32_t)(md.dma_until - t) > 0) s |= 2;
@@ -405,6 +429,7 @@ static uint32_t status(uint32_t t) {
 static void data(uint32_t v, uint32_t t) {
     md.second = false;
     if ((md.code & 15) == 5) lines_to(t), md.reg_log[md.regs++ & 1023] = line_of(t) << 16 | 0x8000 | (md.addr & 0x7E) << 7;
+    if ((md.code & 15) == 3 && md.cram[md.addr >> 1 & 63] != v) band_to(t);
     put(v);
     if (!md.fill) return;
     uint32_t n = md.reg[19] | md.reg[20] << 8;
@@ -425,10 +450,23 @@ static uint8_t pad(int port) {
     return (d & (c | 0x80)) | (in & ~c & 0x7F);
 }
 
+/* Reads back what the picture chip has */
+static __attribute__((noinline)) uint32_t data_read(void) {
+    uint32_t a = md.addr, v = 0;
+    md.second = false;
+    switch (md.code & 15) {
+    case 0: v = RD16(md.vram, a & 0xFFFE); break;
+    case 8: v = md.cram[a >> 1 & 63] & 0xEEE; break;
+    case 4: v = md.vsram[a >> 1 & 63] & 0x7FF; break;
+    }
+    md.addr = (a + md.reg[15]) & 0xFFFF;
+    return v;
+}
 uint32_t md_read(uint32_t a, int size) {
     uint32_t t = cpu68_time(), v = 0;
     if (a >= 0xC00000 && a < 0xE00000) {
         if ((a & 0x1C) == 4) v = status(t);
+        else if ((a & 0x1C) == 0) v = data_read();
         else if ((a & 0x1C) == 8) { uint32_t l = line_of(t) + 224; if (l >= 262) l -= 262; if (l > 234) l -= 6; v = (l & 0xFF) << 8 | (t - md.frame_at) % LINE / 14; }
         return size == 2 ? v : a & 1 ? v & 0xFF : v >> 8;
     }
@@ -439,7 +477,9 @@ uint32_t md_read(uint32_t a, int size) {
         return size == 2 ? v * 0x101 : v;
     }
     if (a >= 0xA10000 && a < 0xA10020) { int r = a >> 1 & 15; v = r >= 1 && r <= 3 ? pad(r - 1) : md.io[r]; return size == 2 ? v * 0x101 : v; }
-    if ((a & 0xFFFF00) == 0xA11100) return md.zstate == 3 ? 0 : size == 2 ? 0x100 : 1;
+    /* Only one bit is connected. The others keep what was on the bus, the next instruction, which is never 0. Fatal Rewind waits for that */
+    if ((a & 0xFFFF00) == 0xA11100) { v = md.zstate == 3 ? 0x66 : 0x67; return size == 2 ? v << 8 : v; }
+    if (a < 0x400000) return save_read(a, size);
     return 0;
 }
 
@@ -453,6 +493,7 @@ void md_write(uint32_t a, uint32_t v, int size) {
         else if ((a & 0x18) == 0x10) fm_note(t, 0, v & 0xFF);
         return;
     }
+    if (a < 0x400000) { save_write(a, v, size); return; }
     uint8_t b = size == 2 ? v >> 8 : v;
     if (a >= 0xA00000 && a < 0xA10000) {
         if (md.zstate != 3) return;
@@ -500,7 +541,7 @@ static void run68(uint32_t until) {
     cpu68_run(until);
 }
 void md_frame(uint16_t buttons) {
-    uint32_t f = md.frame_at, v = f + ((md.reg[12] & 1) ? 788 : 770);
+    uint32_t f = md.frame_at, v = vint_at();
     md.pad = buttons;
 #ifdef Z80JIT
     z80jit_budget = 1;
@@ -508,11 +549,13 @@ void md_frame(uint16_t buttons) {
 #ifdef JIT68
     extern uint32_t jit68_frame; jit68_frame = 0;
 #endif
-    md.regs = md.lines_done = 0;
+    md.regs = md.lines_done = md_bands = band_from = 0;
     lists_next();
     if (md.hcount == 0) { md.hint = true; irq(); }
+    md.before_vint = true;
     cpu68_run(v);
     z_run(v);
+    md.before_vint = false;
     md.vint = md.f_flag = true;
     irq();
     md.z.irq_line = 1; md.z.int_data = 0xFF;
@@ -551,9 +594,12 @@ void md_start(const uint8_t *s, uint8_t *rom, const uint8_t *rom8, uint32_t rom_
 #endif
     md.rom = rom; md.rom8 = rom8; md.rom_size = rom_size; md.ram = ram; md.vram = vram;
     #define WORDS(to, n) for (int i = 0; i < (n); i += 2, s += 2) *(uint16_t *)((uint8_t *)(to) + i) = s[0] << 8 | s[1]
-    WORDS(ram, 0x10000);
-    memcpy(md.zram, s, 0x2000); s += 0x2000;
-    WORDS(vram, 0x10000); WORDS(md.cram, 0x80); WORDS(md.vsram, 0x80);
+    if (w[START_EMPTY]) { memset(ram, 0, 0x10000); memset(vram, 0, 0x10000); }
+    else {
+        WORDS(ram, 0x10000);
+        memcpy(md.zram, s, 0x2000); s += 0x2000;
+        WORDS(vram, 0x10000); WORDS(md.cram, 0x80); WORDS(md.vsram, 0x80);
+    }
     /* The recording has the colors packed as BBBGGGRRR */
     for (int i = 0; i < 64; i++) { uint32_t v = md.cram[i]; md.cram[i] = v = (v & 0x1C0) << 3 | (v & 0x38) << 2 | (v & 7) << 1; md.color[i] = color(v); }
     core_init(&md.z);

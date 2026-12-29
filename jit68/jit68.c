@@ -66,7 +66,7 @@ static bool fixed_ea(const ea *e) { return e->mode >= ABSW && e->mode <= PC16; }
 static bool memory(const ea *e) {
     if (e->mode <= AN || e->mode >= PC16) return true;
     if (e->live) return false;
-    if (e->mode == ABSW || e->mode == ABSL) { uint32_t a = e->v & 0xFFFFFF; return a >= 0xFF0000 || a < 0x200000; }
+    if (e->mode == ABSW || e->mode == ABSL) { uint32_t a = e->v & 0xFFFFFF; return a >= 0xFF0000 || a < md.rom_size; }
     return e->reg == 7 && e->mode != IDX;
 }
 #ifdef JIT68_CHECK

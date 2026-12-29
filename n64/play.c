@@ -1,4 +1,4 @@
-/* The player: picture, sound with SOUND=1, and controls. Nothing is saved. The menu puts the game behind it, see game.c. It starts like after
+/* The player: picture, sound with SOUND=1, and controls. Games with a battery save, see save.c. The menu puts the game behind it, see game.c. It starts like after
    power on. A: C, B: B, Z, L or R: A. */
 #include <rdk.h>
 #include <string.h>
@@ -10,15 +10,18 @@ extern m64k_t m64k;
 #endif
 #include "game.h"
 #include "picture.h"
+#include "../save.h"
+#include "save_cart.h"
 #ifdef SOUND
 #include "sound_out.h"
 #include "../sound/ring.h"
 #endif
 
-static uint8_t rom[0x200000] __attribute__((aligned(0x100000)));
+
+static uint8_t rom[GAME_MOST] __attribute__((aligned(GAME_PAGE)));
 static uint8_t ram[0x10000] __attribute__((aligned(0x10000)));
 static uint8_t vram[0x10000] __attribute__((aligned(0x10000)));
-static uint8_t scene[0x24000] __attribute__((aligned(16)));
+static uint32_t start[START_WORDS];
 
 /* The first controller, without interrupts: ask after one frame, look at the answer after the next */
 #define SI ((volatile uint32_t *)0xA4800000)
@@ -47,7 +50,7 @@ int main(void) {
 #ifdef PRINT
     debug_init_isviewer();
 #endif
-    game_load(rom, scene);
+    uint32_t size = game_load(rom, start);
     picture_start();
 #ifdef SOUND
     sound_begin();
@@ -57,8 +60,9 @@ int main(void) {
     debug_init_isviewer();
     picture_test();
 #endif
-    md_start(scene, rom, rom, GAME_MOST, ram, vram);
+    md_start((const uint8_t *)start, rom, rom, size, ram, vram);
     md_mix = false;
+    if (save_find(rom, size)) save_load();
     picture_new();
     pad_ask();
     uint32_t due = TICKS_READ();
@@ -66,6 +70,7 @@ int main(void) {
         pad_fetch();
         md_frame(genesis(pad_get()));
         pad_ask();
+        save_frame();
         /* When the console is too slow the game goes on at its speed, and up to two pictures in a row are left out */
         static int skipped, left_out;
         bool late = (int32_t)(TICKS_READ() - due) > FIELD;

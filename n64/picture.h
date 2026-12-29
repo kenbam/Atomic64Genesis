@@ -27,5 +27,6 @@ bool picture(void);             /* builds and starts the picture of the frame th
                                    drawn during the next frames, and the last picture stays */
 void md_poll(void);                /* every few ms: the RSP's next job, and the sound's output */
 void picture_show(void);        /* waits for the RDP and shows the last one from the next blank on */
+uint16_t *picture_page(void);     /* the picture on the screen after picture_start(), for a page of text, uncached */
 const uint16_t *picture_last(void);     /* 320 by 240 */
 #endif

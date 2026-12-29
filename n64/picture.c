@@ -23,7 +23,7 @@ static int width[PLANES], cells_in[PLANES];
 static uint8_t high[PLANES][128];       /* cells with priority in each row */
 static uint32_t base[PLANES], shape;
 static uint16_t frame[3][320 * 240] __attribute__((aligned(64)));
-static uint16_t tlut[2][2][128] __attribute__((aligned(16)));
+static uint16_t tlut[2][BANDS][192] __attribute__((aligned(16)));      /* 64 clear colors, those of the band, 64 clear ones */
 static uint64_t list[2][8192] __attribute__((aligned(64)));
 static int turn, shown;
 static uint64_t *p;
@@ -164,21 +164,21 @@ static void planes(void) {
 }
 
 static void mode(uint64_t bits) { CMD(0x27, 0, 0); *p++ = 0xEFull << 56 | bits; }
-static void colors(int which) {
+static void colors(int band, bool prio) {
     CMD(0x27, 0, 0); CMD(0x28, 0, 0); CMD(0x26, 0, 0);
-    CMD(0x3D, 2 << 19, phys(tlut[turn][which]));
+    CMD(0x3D, 2 << 19, phys(tlut[turn][band] + (prio ? 0 : 64)));
     CMD(0x35, 0x100, 7 << 24);
     CMD(0x30, 0, 7 << 24 | 127 << 14);
 }
 
 /* Columns x0 to x1 and lines y0 to y1 of a plane that is `w` pixels wide and `h` high */
-static void plane(int k, int w, int h, int x0, int x1, int y0, int y1, bool prio) {
+static void plane(const uint8_t *reg, int k, int w, int h, int x0, int x1, int y0, int y1, bool prio) {
     int lines = 2048 / w, mask = __builtin_ctz(w);
     CMD(0x28, 0, 0);
     CMD(0x3D, 2 << 21 | 1 << 19 | (w - 1), phys(pixels[k]));
     CMD(0x35, 2 << 21 | 1 << 19 | (w / 8) << 9, 0 << 24 | mask << 4);
-    uint32_t table = (md.reg[13] & 0x3F) << 10;
-    int kind = md.reg[11] & 3;
+    uint32_t table = (reg[13] & 0x3F) << 10;
+    int kind = reg[11] & 3;
     for (int y = y0; y < y1; ) {
         int v[8], s[8], n = 0;
         for (; n < lines && y + n < y1; n++) {
@@ -271,8 +271,8 @@ static void depths(uint32_t picture) {
     CMD(0x3E, 0, phys(depth));
 }
 
-/* The last in the chain first */
-static void sprites(bool prio) {
+/* The last in the chain first, on the lines y0 to y1 */
+static void sprites(int y0, int y1, bool prio) {
     bool deep = false;
     const uint16_t *t = sprite_table();
     for (int n = chained; n--; ) {
@@ -280,6 +280,10 @@ static void sprites(bool prio) {
         uint32_t e = s[2];
         if ((e >> 15) != prio) continue;
         int y = (s[0] & 0x1FF) - 128, x = (s[3] & 0x1FF) - 128, w = (s[1] >> 10 & 3) + 1, h = 8 * ((s[1] >> 8 & 3) + 1);
+        uint32_t lines = chain[n].lines;
+        if (y < y0) lines = y0 - y < 32 ? lines >> (y0 - y) << (y0 - y) : 0;
+        if (y1 - y < 32) lines = y1 > y ? lines & ((1u << (y1 - y)) - 1) : 0;
+        if (!lines) continue;
         pic.sprites++;
         if (chain[n].depth != deep) {
             deep = chain[n].depth;
@@ -292,7 +296,6 @@ static void sprites(bool prio) {
         CMD(0x34, 0, 1 << 24 | 3 << 14 | (w * h - 1) << 2);
         CMD(0x35, 2 << 21 | 0 << 19 | 1 << 9, 2 << 24 | (e >> 13 & 7) << 20);
         CMD(0x32, 0, 2 << 24 | 7 << 14 | (w * h - 1) << 2);
-        uint32_t lines = chain[n].lines;
         for (int top = 0, end; lines >> top; top = end) {
             top += __builtin_ctz(lines >> top);
             for (end = top; end < h && lines >> end & 1; end++) {}
@@ -308,28 +311,30 @@ static void sprites(bool prio) {
     }
 }
 
-static void both(bool prio) {
+/* The lines y0 to y1, which have these registers */
+static void both(const uint8_t *reg, int band, int y0, int y1, bool prio) {
     static const uint8_t sizes[4] = {32, 64, 64, 128};
     int w = 8 * sizes[md.reg[16] & 3], h = 8 * sizes[md.reg[16] >> 4 & 3], ww = md.reg[12] & 1 ? 512 : 256, shown = md.reg[12] & 1 ? 320 : 256;
-    colors(prio);
+    colors(band, prio);
     CMD(0x39, 0, 1);
     uint64_t copy = SOM_CYCLE_COPY | SOM_TLUT_RGBA16 | SOM_ALPHACOMPARE_THRESHOLD;
     mode(copy);
-    plane(1, w, h, 0, shown, 0, 224, prio);
+    plane(reg, 1, w, h, 0, shown, y0, y1, prio);
     /* The window takes the place of plane A: whole lines, and beside them whole columns */
-    int wy = (md.reg[18] & 31) * 8, wx = (md.reg[17] & 31) * 16;
-    if (wy > 224) wy = 224;
+    int wy = (reg[18] & 31) * 8, wx = (reg[17] & 31) * 16;
+    if (wy < y0) wy = y0;
+    if (wy > y1) wy = y1;
     if (wx > shown) wx = shown;
-    int full0 = md.reg[18] & 0x80 ? wy : 0, full1 = md.reg[18] & 0x80 ? 224 : wy, rest0 = md.reg[18] & 0x80 ? 0 : wy, rest1 = md.reg[18] & 0x80 ? wy : 224;
-    if (full0 < full1) plane(2, ww, 256, 0, shown, full0, full1, prio);
+    int full0 = reg[18] & 0x80 ? wy : y0, full1 = reg[18] & 0x80 ? y1 : wy, rest0 = reg[18] & 0x80 ? y0 : wy, rest1 = reg[18] & 0x80 ? wy : y1;
+    if (full0 < full1) plane(reg, 2, ww, 256, 0, shown, full0, full1, prio);
     if (rest0 < rest1) {
-        int a0 = md.reg[17] & 0x80 ? 0 : wx, a1 = md.reg[17] & 0x80 ? wx : shown, b0 = md.reg[17] & 0x80 ? wx : 0, b1 = md.reg[17] & 0x80 ? shown : wx;
-        if (a0 < a1) plane(0, w, h, a0, a1, rest0, rest1, prio);
-        if (b0 < b1) plane(2, ww, 256, b0, b1, rest0, rest1, prio);
+        int a0 = reg[17] & 0x80 ? 0 : wx, a1 = reg[17] & 0x80 ? wx : shown, b0 = reg[17] & 0x80 ? wx : 0, b1 = reg[17] & 0x80 ? shown : wx;
+        if (a0 < a1) plane(reg, 0, w, h, a0, a1, rest0, rest1, prio);
+        if (b0 < b1) plane(reg, 2, ww, 256, b0, b1, rest0, rest1, prio);
     }
     mode(SPRITE_MODE);
     *p++ = 0x3Cull << 56 | (RDPQ_COMBINER1((ZERO, ZERO, ZERO, TEX0), (ZERO, ZERO, ZERO, TEX0)) & 0x00FFFFFFFFFFFFFFull);
-    sprites(prio);
+    sprites(y0, y1, prio);
 }
 
 #define MI(n) ((volatile uint32_t *)0xA4300000)[n]
@@ -361,20 +366,36 @@ bool picture(void) {
     most = 2 * PORTION;
     turn ^= 1;
     p = UncachedAddr(list[turn]);
-    for (int i = 0; i < 64; i++) {
-        uint16_t c = i & 15 ? md.color[i] | 1 : 0;
-        tlut[turn][0][i] = tlut[turn][1][i + 64] = c;
-        tlut[turn][0][i + 64] = tlut[turn][1][i] = 0;
+    #define REG(b) ((b) < md_bands ? md_band[b].reg : md.reg)
+    #define COLOR(b) ((b) < md_bands ? md_band[b].color : md.color)
+    #define TO(b) ((b) < md_bands ? md_band[b].to : 224)
+    bool on = false;
+    for (int b = 0; b <= md_bands; b++) {
+        const uint16_t *c = COLOR(b);
+        uint16_t *o = tlut[turn][b];
+        for (int i = 0; i < 64; i++) o[64 + i] = i & 15 ? c[i] : 0;
+        if (REG(b)[1] & 0x40) on = true;
     }
-    data_cache_hit_writeback(tlut[turn], sizeof tlut[turn]);
+    data_cache_hit_writeback(tlut[turn], (md_bands + 1) * sizeof tlut[turn][0]);
     int next = shown == 2 ? 0 : shown + 1;
-    uint32_t back = md.color[md.reg[7] & 63] | 1;
     CMD(0x3F, 2 << 19 | 319, phys(frame[next]));
     CMD(0x2D, 0, 320 << 14 | 240 << 2);
     mode(SOM_CYCLE_FILL);
-    CMD(0x37, 0, back << 16 | back);
-    CMD(0x36, 319 << 14 | 239 << 2, 0);
-    if (md.reg[1] & 0x40) { find_sprites(); depths(phys(frame[next])); both(false); both(true); }
+    /* The backdrop, with the first and last color also above and below the picture */
+    for (int b = 0, from = 0; b <= md_bands; b++) {
+        uint32_t back = COLOR(b)[REG(b)[7] & 63];
+        int to = b == md_bands ? 240 : TO(b) + 8;
+        while (b < md_bands && COLOR(b + 1)[REG(b + 1)[7] & 63] == back) { b++; to = b == md_bands ? 240 : TO(b) + 8; }
+        if (from) CMD(0x27, 0, 0);
+        CMD(0x37, 0, back << 16 | back);
+        CMD(0x36, 319 << 14 | (to - 1) << 2, from << 2);
+        from = to;
+    }
+    if (on) {
+        find_sprites(); depths(phys(frame[next]));
+        for (int b = 0, from = 0; b <= md_bands; from = TO(b), b++) if (REG(b)[1] & 0x40)
+            for (int prio = 0; prio < 2; prio++) both(REG(b), b, from, TO(b), prio);
+    }
     CMD(0x29, 0, 0);
     pic.dwords = p - (uint64_t *)UncachedAddr(list[turn]);
     assertf(pic.dwords < 8192, "list too long");
@@ -403,6 +424,8 @@ void picture_show(void) {
     pic.wait += t;
     VI(1) = phys(frame[shown]);
 }
+
+uint16_t *picture_page(void) { return UncachedAddr(frame[0]); }
 
 void picture_new(void) {
     memset(users, 0xFF, sizeof users);

@@ -10,6 +10,7 @@
 #define LINE 3420u
 #define FRAME (262 * LINE)
 #define START_WORDS 128
+#define START_EMPTY (START_WORDS - 1)     /* this word set: only the words are there, all memories are empty, as at power on */
 #define START_SIZE (4 * START_WORDS + 0x10000 + 0x2000 + 0x10000 + 0x80 + 0x80)
 
 enum { SOUND_MAX = 1024 };
@@ -26,7 +27,7 @@ typedef struct {
     uint32_t rom_size;
     uint32_t frame_at, frame;
     uint32_t addr, latch, code;
-    bool second, fill, vint, hint, f_flag;
+    bool second, fill, vint, hint, f_flag, before_vint;
     uint32_t dma_until;
     int hcount;
     z80 z;
@@ -52,10 +53,19 @@ typedef struct {
 } md_t;
 extern md_t md;
 
+/* Lines of the picture up to `to`, after the band before, that have the same colors and registers. The last band isn't in the list:
+   it ends at line 224 and has what is in md now. When more changes come than fit, the last band takes them all. */
+enum { BANDS = 32 };
+typedef struct { uint16_t color[64]; uint8_t reg[20]; int to; } band_t;
+extern band_t md_band[BANDS];
+extern int md_bands;
+
 /* The 68000, one version for each machine */
 uint32_t cpu68_time(void);              /* now, also from inside an access */
 void cpu68_run(uint32_t until);
 void cpu68_irq(int level);              /* sets the line, 0 for none */
+void cpu68_irq_late(int level);         /* the same after one more instruction */
+void md_irq(void);                      /* sets the line again */
 void cpu68_shift(uint32_t clocks);       /* the clock went back, a multiple of 20160 */
 void cpu68_stall(uint32_t clocks);      /* from inside an access: the picture chip holds the bus */
 void cpu68_start(const uint32_t *w);    /* D0-7, A0-7, PC, SR, the other stack pointer, time */
