@@ -55,9 +55,9 @@ Start `genesis.z64` from a SummerCart64, or in an emulator. Controls: the stick 
 - Games of more than 4 MB, and bank switching.
 - Shadow and highlight, and scrolling by columns.
 - Three-button pads only, for one player. No six-button pad, mouse or light gun.
-- Saves of games of more than 2 MB, and of cartridges with serial memory that isn't wired like Sega's own, such as those of Acclaim. Four games of Acclaim don't start without it. Buck Rogers doesn't either.
+- Saves of games of more than 2 MB, and of cartridges with serial memory that isn't wired like Sega's own, such as those of Acclaim. Four games of Acclaim don't start without it.
 - QuackShot in its later version, whose cartridge is wired differently.
-- NHL 96 stops with an error.
+- Buck Rogers has a battery that its header doesn't name, and doesn't start. NHL 96 stops with an error.
 - Many games leave out pictures when they are busy.
 - Some YM2612 features no tested game uses: the envelope shapes of registers 90 to 9E, the test registers, and timer A pressing keys of voice 3.
 - The longest run with sound on a console was 116 seconds.
