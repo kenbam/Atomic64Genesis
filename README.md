@@ -2,7 +2,9 @@
 
 A Sega Genesis emulator for the Nintendo 64. It is made for a SummerCart64. Other flashcarts are untested.
 
-**It is a work in progress.** One game, Contra: Hard Corps, has been tested at length, and 533 games ran for about 45 seconds each in an N64 emulator. 526 of them started. Three-button pads work. Games with a battery save. No game is included, and there is no download.
+**[Download the latest build](https://github.com/kenbam/Atomic64Genesis/releases/tag/latest-build)**, for [Atomic64Menu](https://github.com/kenbam/Atomic64Menu). It is replaced with every tested build.
+
+**It is a work in progress.** One game, Contra: Hard Corps, has been tested at length, and 533 games ran for about 45 seconds each in an N64 emulator. 526 of them started. Three-button pads work. Games with a battery save. No game is included.
 
 ## What it measured
 
