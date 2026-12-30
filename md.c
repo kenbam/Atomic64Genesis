@@ -278,6 +278,7 @@ static void z_control(int state, uint32_t t) {
 }
 
 #ifdef N64
+_Static_assert(offsetof(md_t, io) == 0x590C && offsetof(md_t, pad) == 0x591C, "see fast.S");
 _Static_assert((offsetof(md_t, regs) & 0x1FFF) == 0x1C20, "place4 was measured for this");
 #endif
 /* ---- Picture chip ---- */
@@ -483,6 +484,7 @@ static void data(uint32_t v, uint32_t t) {
 }
 
 /* ---- Accesses of the 68000 outside its two memories ---- */
+/* fast.S has the same for the first two */
 static uint8_t pad(int port) {
     if (port == 2) return md.io[3] | 0x7F;
     int d = md.io[1 + port], c = md.io[4 + port], b = port ? 0 : md.pad;    /* up down left right B C A start */

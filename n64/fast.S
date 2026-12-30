@@ -1,4 +1,4 @@
-# The frequent accesses, without a call: the Z80 reads the sound chip's status, the 68000 writes to the picture chip.
+# The frequent accesses, without a call: the Z80 reads the sound chip's status, the 68000 writes to the picture chip and asks a controller.
 # A write goes to a queue with its time; trap() and the end of a run empty it. Not queued: what may start a DMA or
 # change the interrupts (registers 0 and 1, and command words with bit 7).
     sd    t0, %gp_rel(trap_t0)(gp)
@@ -15,7 +15,7 @@
     beq   t1, t2, fast_status
      srl  t3, t3, 16
     li    t2, 0xFFC0
-    bne   t1, t2, trap_slow
+    bne   t1, t2, fast_pad
      andi t1, k0, 0xFFF8
     bnez  t1, trap_slow
      andi t3, t3, 0xFC1F
@@ -129,3 +129,82 @@ fast_status:
 1:  mtc0  k1, $14
     b     fast_out
      move t0, t1
+
+# A byte to or from the data of the first two controllers. The same as pad() in md.c
+#define MD_IO 0x590C            /* offsetof(md_t, io); the pad's buttons are behind it */
+fast_pad:
+    srl   t1, k0, 5
+    li    t2, 0xFFA10000 >> 5 & 0x7FFFFFF
+    bne   t1, t2, trap_slow
+     andi t1, k0, 0x1E
+    addiu t2, t1, -2
+    sltiu t2, t2, 3             # 2 or 4
+    beqz  t2, trap_slow
+     lui  t0, %hi(md + MD_IO)
+    srl   t1, t1, 1
+    addiu t0, t0, %lo(md + MD_IO)
+    addu  t0, t0, t1
+    andi  t1, t3, 0xFC1F
+    li    t2, 0xA00E            # sb t6
+    bne   t1, t2, 1f
+     andi t1, t3, 0xEC00
+    b     5f
+     sb   t6, 0(t0)
+1:  li    t2, 0x8000            # lb, lbu
+    bne   t1, t2, trap_slow
+     andi k0, k0, 4
+    lbu   t2, 0(t0)             # data
+    lbu   t1, 3(t0)             # direction
+    bnezl k0, 1f
+     li   k0, 0                 # nothing pressed on the second
+    lbu   k0, 16-1(t0)
+1:  andi  t0, t1, 0x40
+    beqz  t0, 2f
+     nor  k0, k0, zero
+    andi  t0, t2, 0x40
+    bnez  t0, 2f
+     andi t0, k0, 3
+    srl   k0, k0, 2
+    andi  k0, k0, 0x30
+    b     3f
+     or   k0, k0, t0
+2:  andi  k0, k0, 0x3F
+    ori   k0, k0, 0x40
+3:  nor   t0, t1, zero
+    andi  t0, t0, 0x7F
+    and   k0, k0, t0
+    ori   t1, t1, 0x80
+    and   t1, t1, t2
+    or    t1, t1, k0
+    andi  t0, t3, 0x1000        # lbu
+    bnez  t0, 4f
+     andi t3, t3, 0x1F
+    sll   t1, t1, 24
+    sra   t1, t1, 24
+4:  sll   t3, t3, 3
+    lui   t0, %hi(fast_to)
+    addu  t0, t0, t3
+    addiu t0, t0, %lo(fast_to)
+    jr    t0
+     nop
+fast_to:
+    .irp  r, 0,1,2,3,4,5,6,7
+    b     5f
+     move $\r, t1
+    .endr
+    b     5f
+     sd   t1, %gp_rel(trap_t0)(gp)
+    b     5f
+     sd   t1, %gp_rel(trap_t1)(gp)
+    b     5f
+     sd   t1, %gp_rel(trap_t2)(gp)
+    b     5f
+     sd   t1, %gp_rel(trap_t3)(gp)
+    .irp  r, 12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,26,28,29,30,31
+    b     5f
+     move $\r, t1
+    .endr
+5:  addiu k1, k1, 4
+    mtc0  k1, $14
+    b     fast_out
+     ld   t0, %gp_rel(trap_t0)(gp)
