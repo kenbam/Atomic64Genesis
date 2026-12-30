@@ -4,7 +4,7 @@ A Sega Genesis emulator for the Nintendo 64. It is made for a SummerCart64. Othe
 
 **[Download the latest build](https://github.com/kenbam/Atomic64Genesis/releases/tag/latest-build)**, for [Atomic64Menu](https://github.com/kenbam/Atomic64Menu). It is replaced with every tested build.
 
-**It is a work in progress.** One game, Contra: Hard Corps, has been tested at length, and 533 games ran for about 45 seconds each in an N64 emulator. 526 of them started. Three-button pads work. Games with a battery save. No game is included.
+**It is a work in progress.** One game, Contra: Hard Corps, has been tested at length, and 533 games ran for about 45 seconds each in an N64 emulator. 530 of them started. The other three are the later QuackShot, Virtua Racing, which has no track, and the Japanese Golden Axe III, which refuses an American console like the real one. Three-button pads work. Games with a battery save. No game is included.
 
 ## What it measured
 
@@ -57,12 +57,12 @@ Start `genesis.z64` from a SummerCart64, or in an emulator. Controls: the stick 
 ## What is missing
 
 - Games of more than 4 MB, and bank switching.
-- Shadow and highlight, and scrolling by columns.
+- The 3D chip in the cartridge of Virtua Racing. The game runs, but without its track.
 - Three-button pads only, for one player. No six-button pad, mouse or light gun.
 - Saves of `.smd` files of more than 2 MB, with Atomic64Menu.
 - QuackShot in its later version, whose cartridge is wired differently.
-- Buck Rogers has a battery that its header doesn't name, and doesn't start. NHL 96 stops with an error.
-- Many games leave out pictures when they are busy.
+- Some games, such as Buck Rogers and NHL 96, have a battery that their header doesn't name. They run, but Atomic64Menu doesn't keep their saves yet.
+- Busy games leave out pictures. In the N64 emulator 21 of the 533 left out more than 30 percent. OutRunners, Darius, Kawasaki Superbike Challenge and OutRun are the slowest that can be played.
 - Some YM2612 features no tested game uses: the envelope shapes of registers 90 to 9E, the test registers, and timer A pressing keys of voice 3.
 - The longest run with sound on a console was 116 seconds.
 - On an Analogue 3D an earlier build stopped with an error a few seconds after the start. On an N64 the same file runs. The cause is not known.
