@@ -21,6 +21,8 @@ extern const uint8_t *jit68_program;    /* the lab's program at JIT68_TEST */
 void jit68_init(void);
 bool jit68_wait(uint32_t pc);           /* a loop that waits for a variable to change begins here; m64k skips its turns */
 bool jit68_inside(uint32_t at);         /* is this an address in translated code? */
+typedef struct { uint32_t bits; int reg; } jit68_poll;    /* the bits of the answer it looks at, 0 if it is no such loop; the register that gets the answer, or -1 */
+jit68_poll jit68_polls(uint32_t at, const uint32_t *aregs);
 /* For the lab: the block at pc, made if there is none yet, or 0 */
 uint32_t *jit68_get(uint32_t pc);
 #endif

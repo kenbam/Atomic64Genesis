@@ -13,7 +13,7 @@
 extern m64k_t m64k;             /* lies beside the tables of the core, see m64k_asm.S */
 extern uint32_t n64z80_cbase;
 extern const uint32_t trap_vector[4], trap_general[4];
-uint32_t traps68, traps80, ticks_trap;
+uint32_t traps68;
 uint32_t rom_writes;            /* stores to the cartridge, which does nothing with them */
 
 static int64_t goal;            /* cycle at which the current run ends */
@@ -31,35 +31,38 @@ static int late;                /* the interrupt to take after one more instruct
 void cpu68_irq(int level) { if (!late) m64k_set_irq(&m64k, level); }
 void cpu68_irq_late(int level) { if (!late && level > (m64k.sr >> 8 & 7)) { late = level; m64k.slice_break = 1; } else cpu68_irq(level); }
 void cpu68_stall(uint32_t t) { m64k.cycles += (t * 9ull + 63) >> 6; m64k.slice_break = 1; }
+void cpu68_break(void) { m64k.slice_break = 1; }
 void cpu68_shift(uint32_t t) { m64k.cycles -= t / 64 * 9; }
 static int ack(void *c, int level) { return md_irq_ack(level); }
 
 /* A waiting loop by its form: test or load a variable in memory, branch back to it on the flags. Nothing else happens in it. */
 static uint32_t waits[8];
-static int waiting;
+static int waiting, oldest;
 static uint32_t word(uint32_t a) { return a < md.rom_size ? *(uint16_t *)(md.rom + a) : a >= 0xFF0000 ? *(uint16_t *)(md.ram + (a & 0xFFFE)) : 0; }
 static bool is_wait(uint32_t p) {
     uint32_t op = word(p), a, n;
     bool test = (op & 0xFF00) == 0x4A00 && (op & 0xC0) != 0xC0, load = (op & 0xC000) == 0 && (op & 0x3000) && (op & 0x1C0) == 0, compare = (op & 0xF000) == 0xB000 && (op & 0x1C0) < 0xC0;
     if (!test && !load && !compare) return false;
-    if ((op & 0x3F) == 0x38) { a = (int16_t)word(p + 2); n = 4; } else if ((op & 0x3F) == 0x39) { a = word(p + 2) << 16 | word(p + 4); n = 6; } else return false;
+    int mode = op >> 3 & 7;
+    if ((op & 0x3F) == 0x38) { a = (int16_t)word(p + 2); n = 4; } else if ((op & 0x3F) == 0x39) { a = word(p + 2) << 16 | word(p + 4); n = 6; }
+    else if (mode == 2 || mode == 5) { a = m64k.aregs[op & 7] + (mode == 5 ? (int16_t)word(p + 2) : 0); n = mode == 5 ? 4 : 2; } else return false;
     uint32_t b = word(p + n);
     return (a & 0xFFFFFF) >= 0xE00000 && (b >> 8) >= 0x62 && (b >> 8) <= 0x6F && (b & 0xFF) == (uint8_t)-(n + 2);
 }
-static void find_wait(void) {
+static __attribute__((noinline)) void find_wait(void) {
     uint32_t pc = m64k.pc & 0xFFFFFE;
     for (int i = 0; i < waiting; i++) if (pc - waits[i] < 8) return;
-    for (uint32_t p = pc < 6 ? 0 : pc - 6; p <= pc; p += 2) if (waiting < 8 && is_wait(p)) { waits[waiting++] = p; m64k_set_idle_pcs(waits, waiting); return; }
+    for (uint32_t p = pc < 6 ? 0 : pc - 6; p <= pc; p += 2) if (is_wait(p)) { waits[waiting < 8 ? waiting++ : oldest++ & 7] = p; m64k_set_idle_pcs(waits, waiting); return; }
 }
 
 void cpu68_run(uint32_t until) {
     goal = cycles(until);
-    if (goal <= m64k.cycles) return;
+    if (goal <= m64k.cycles || md_cut) return;
     inside = true;
     for (int64_t end = goal; m64k.cycles < end; ) {
         goal = end;
         m64k_once(&m64k, goal);
-        if (!late) continue;
+        if (!late) { if (md_cut) break; continue; }
         empty_queue();
 #ifdef JIT68
         extern uint32_t jit68_on; uint32_t on = jit68_on; jit68_on = 0;
@@ -73,6 +76,7 @@ void cpu68_run(uint32_t until) {
         int level = late;
         late = 0;
         if (level > (m64k.sr >> 8 & 7)) m64k_set_irq(&m64k, level); else md_irq();
+        if (md_cut) break;
     }
     empty_queue();
     inside = false;
@@ -157,6 +161,33 @@ static inline __attribute__((always_inline)) uint32_t after_slot(int64_t *r, uin
     r[0] = lo;
     return next;
 }
+#ifdef JIT68
+/* The 68000 asks the picture chip for its state again and again, from the same place in translated code: goes on to the first turn of the
+   loop that gets another answer, or to the last one of this run. Each turn takes the same time and leaves the same registers. */
+static __attribute__((noinline)) void skip_turns(int64_t *r, uint32_t a, uint32_t at, uint32_t op) {
+    static struct { uint32_t at, live, traps; int64_t goal; uint32_t regs[16]; } last;
+    if ((op & 0x3A) != 0x20 || (a == 0xC00008 && op & 1) || !jit68_inside(at)) return;
+    uint32_t turn = last.live - live, *regs = m64k.dregs;
+    _Static_assert(offsetof(m64k_t, aregs) == offsetof(m64k_t, dregs) + 32);
+    if (at == last.at && traps68 == last.traps + 1 && goal == last.goal && turn - 1 < 400) {
+        jit68_poll p = jit68_polls(at, m64k.aregs);
+        for (int i = 0; i < 16 && p.bits; i++) if (regs[i] != last.regs[i] && (i != p.reg || (regs[i] ^ last.regs[i]) >> 16)) p.bits = 0;
+        if (p.bits) {
+            uint32_t now = cpu68_time(), before = clocks((uint32_t)goal - last.live);
+            int64_t turns = md_same(a, p.bits, before, now) ? (cycles(md_change(a, p.bits, now)) - (goal - live) + turn - 1) / turn : 0, most = ((int32_t)live - 1) / (int32_t)turn;
+            if (turns > most) turns = most;
+            if (turns > 0) { live -= turns * turn; r[5] = (int32_t)live; }
+        }
+    }
+    last.at = at; last.live = live; last.traps = traps68; last.goal = goal;
+    memcpy(last.regs, regs, sizeof last.regs);
+}
+#endif
+static __attribute__((noinline, noreturn, cold)) void lost(uint32_t a, uint32_t at) { assertf(0, "access to %08lx at %08lx", a, at); __builtin_unreachable(); }
+/* LWL and LWR: a long in two halves */
+static __attribute__((noinline)) void half(int64_t *v, uint32_t a, uint32_t op) {
+    *v = (int32_t)(op >> 26 == 0x22 ? md_read(a, 2) << 16 | (*v & 0xFFFF) : (*v & 0xFFFF0000) | md_read(a - 1, 2));
+}
 uint32_t trap(int64_t *r, uint32_t a, uint32_t at, uint32_t cause) {
     uint32_t next = at + 4, op;
     if (cause >> 31) { next = after_slot(r, at); at += 4; }
@@ -174,7 +205,6 @@ uint32_t trap(int64_t *r, uint32_t a, uint32_t at, uint32_t cause) {
     if ((uint8_t)(a >> 16) >= 0xE0 && a >> 24 == 0xFF) { around(v, a | 0xFFFF0000, op >> 26); return next; }     /* the work RAM again and again */
 #endif
     if (a >> 24 == 0xFE) {
-        traps80++;
         md.z.cyc = n64z80_cbase + (uint32_t)r[22];
         uint32_t before = md.z.cyc;
         *v = md.z.read_byte(md.z.userdata, a);
@@ -185,7 +215,7 @@ uint32_t trap(int64_t *r, uint32_t a, uint32_t at, uint32_t cause) {
 #endif
         return next;
     }
-    assertf(a >> 24 == 0xFF && inside, "access to %08lx at %08lx", a, at);
+    if (a >> 24 != 0xFF || !inside) lost(a, at);
     a &= 0xFFFFFF;
     traps68++;
     empty_queue();
@@ -193,13 +223,15 @@ uint32_t trap(int64_t *r, uint32_t a, uint32_t at, uint32_t cause) {
     uint32_t others = md_time_z80;
 #endif
     live = r[5];
+#ifdef JIT68
+    if (a - 0xC00004 < 5) skip_turns(r, a, at, op >> 26);
+#endif
     switch (op >> 26) {
     case 0x20: *v = (int8_t)md_read(a, 1); break;
     case 0x21: *v = (int16_t)md_read(a, 2); break;
-    case 0x22: *v = (int32_t)(md_read(a, 2) << 16 | (*v & 0xFFFF)); break;     /* LWL and LWR: a long in two halves */
+    case 0x22: case 0x26: half(v, a, op); break;
     case 0x24: *v = md_read(a, 1); break;
     case 0x25: *v = md_read(a, 2); break;
-    case 0x26: *v = (int32_t)((*v & 0xFFFF0000) | md_read(a - 1, 2)); break;
     case 0x28: md_write(a, *v & 0xFF, 1); break;
     case 0x29: md_write(a, *v & 0xFFFF, 2); break;
     case 0x2A:
@@ -209,7 +241,7 @@ uint32_t trap(int64_t *r, uint32_t a, uint32_t at, uint32_t cause) {
 #endif
         break;
     case 0x2E: md_write(a - 1, *v & 0xFFFF, 2); break;
-    default: assertf(0, "unknown access %08lx at %08lx", op, at);
+    default: lost(op, at);
     }
     if (m64k.slice_break) {         /* end the run at the next instruction */
         m64k.slice_break = 0;

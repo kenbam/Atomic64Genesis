@@ -2,6 +2,7 @@
 #include <string.h>
 #include <rdk.h>
 #include "../md.h"
+#include "../m64k/m64k.h"
 #include "jit68.h"
 
 #define PLACES 4096             /* as in jit68_asm.S */
@@ -33,13 +34,19 @@ static uint32_t word(uint32_t a) {
     return a < md.rom_size ? *(const uint16_t *)(md.rom + a) : 0x4AFC;      /* outside: an instruction that isn't one */
 }
 static uint32_t dword(uint32_t a) { return word(a) << 16 | word(a + 2); }
-bool jit68_wait(uint32_t p) {
+extern m64k_t m64k;
+static __attribute__((noinline)) bool waits(uint32_t p) {
     uint32_t op = word(p), a, n;
-    bool test = (op & 0xFF00) == 0x4A00 && (op & 0xC0) != 0xC0, load = (op & 0xC000) == 0 && (op & 0x3000) && (op & 0x1C0) == 0, compare = (op & 0xF000) == 0xB000 && (op & 0x1C0) < 0xC0;
-    if (!test && !load && !compare) return false;
-    if ((op & 0x3F) == 0x38) { a = (int16_t)word(p + 2); n = 4; } else if ((op & 0x3F) == 0x39) { a = dword(p + 2); n = 6; } else return false;
+    int mode = op >> 3 & 7;
+    if ((op & 0x3F) == 0x38) { a = (int16_t)word(p + 2); n = 4; } else if ((op & 0x3F) == 0x39) { a = dword(p + 2); n = 6; }
+    else if (mode == 2 || mode == 5) { a = m64k.aregs[op & 7] + (mode == 5 ? (int16_t)word(p + 2) : 0); n = mode == 5 ? 4 : 2; } else return false;
     uint32_t b = word(p + n);
     return (a & 0xFFFFFF) >= 0xE00000 && (b >> 8) >= 0x62 && (b >> 8) <= 0x6F && (b & 0xFF) == (uint8_t)-(n + 2);
+}
+bool jit68_wait(uint32_t p) {
+    uint32_t op = word(p);
+    bool test = (op & 0xFF00) == 0x4A00 && (op & 0xC0) != 0xC0, load = (op & 0xC000) == 0 && (op & 0x3000) && (op & 0x1C0) == 0, compare = (op & 0xF000) == 0xB000 && (op & 0x1C0) < 0xC0;
+    return (test || load || compare) && waits(p);
 }
 
 /* ---- What an instruction is ---- */
@@ -945,6 +952,63 @@ uint32_t *jit68_get(uint32_t pc) {
     uint32_t *c = make(pc);
     if (c) jit68_places[pc >> 1 & (PLACES - 1)] = (jit68_place){pc | 0xFF000000, c};
     return c;
+}
+/* Whether the block that has the code at `at` is a loop that only asks the picture chip and looks at the answer */
+static bool stores(const ins *i) { return i->dst.mode > AN && i->dst.mode < NONE && i->what != CMP && i->what != TST && i->what != BTST; }
+static bool asks(const ea *e, const uint32_t *a) {
+    uint32_t to = e->mode == ABSW || e->mode == ABSL ? (uint32_t)e->v : e->mode == AT_ || e->mode == D16 ? a[e->reg] + e->v : 0;
+    return (to >> 16 & 0xE0) == 0xC0;
+}
+static jit68_poll polls(uint32_t pc, const uint32_t *aregs) {
+    const jit68_poll no = {0};
+    if (pc & 1) return no;
+    ins i[12];
+    uint32_t to = 1, p = pc;
+    for (int n = 0; n < 12 && to == 1; n++, p = i[0].next) {
+        if (!decode_one(&i[0], p) || i[0].what == DBCC || (i[0].ends && i[0].what != BRA)) return no;
+        if ((i[0].what == BCC || i[0].what == BRA) && i[0].to <= p) to = i[0].to;
+        else if (i[0].what == BRA) return no;
+    }
+    if (to & 1) return no;
+    const uint32_t end = p;
+    int n = 0, asked = -1;
+    for (p = to; p < end; p = i[n++].next) {
+        if (n == 12 || !decode_one(&i[n], p) || stores(&i[n]) || i[n].what == DBCC || i[n].what == FROM_MEM || i[n].what == UNLK || i[n].what == LINK || i[n].what == PEA || (i[n].ends && i[n].next != end)) return no;
+        const bool chip = asks(&i[n].src, aregs) || (i[n].what != MOVE68 && asks(&i[n].dst, aregs));
+        if (chip && (asked >= 0 || i[n].size == 4)) return no;
+        if (chip) asked = n; else if (!memory(&i[n].src) || !memory(&i[n].dst)) {
+            const ea *e = memory(&i[n].src) ? &i[n].dst : &i[n].src;
+            if ((e->mode != AT_ && e->mode != D16) || ((aregs[e->reg] + e->v) & 0xFFFFFF) < 0xE00000) return no;
+        }
+    }
+    if (asked < 0 || p != end) return no;
+    const ins *q = &i[asked];
+    jit68_poll answer = {.bits = 0xFFFF, .reg = -1};
+    if (q->what == MOVE68 && q->dst.mode == DN) {
+        answer.reg = q->dst.reg;
+        const ins *l = q + 1;
+        if (asked == n - 3 && l->src.mode == IMM && l->dst.mode == DN && l->dst.reg == answer.reg) {
+            if (l->what == BTST) answer.bits = 1u << (l->src.v & 31);
+            else if (l->what == AND68 && l->size == q->size) answer.bits = l->src.v;
+        }
+    } else if (q->what == AND68 && q->dst.mode == DN) {
+        if (asked == n - 2 && asked && q[-1].what == MOVEQ && q[-1].dst.reg == q->dst.reg) answer.bits = q[-1].src.v;
+    } else if (q->what == BTST && q->src.mode == IMM && asked == n - 2) answer.bits = 1u << (q->src.v & 7);
+    answer.bits &= q->size == 1 ? 0xFF : q->what == BTST ? 0xFF : 0xFFFF;
+    return answer;
+}
+jit68_poll jit68_polls(uint32_t at, const uint32_t *aregs) {
+    static struct { uint32_t at, clears, pc, a[8]; jit68_poll answer; } known;
+    const bool same = at == known.at && known.clears == jit68.clears;
+    if (same && !in_ram(known.pc) && !memcmp(known.a, aregs, sizeof known.a)) return known.answer;
+    if (!same) {
+        const jit_block *b = 0;
+        for (int i = 0; i < jit68.block_n; i++) if ((uint32_t)blocks[i].code <= at && (!b || blocks[i].code > b->code)) b = &blocks[i];
+        known.pc = b ? b->pc : 1;
+    }
+    known.at = at; known.clears = jit68.clears;
+    memcpy(known.a, aregs, sizeof known.a);
+    return known.answer = polls(known.pc, aregs);
 }
 bool jit68_inside(uint32_t a) { return a >= (uint32_t)code && a < (uint32_t)(code + sizeof code / 4); }
 void jit68_init(void) {

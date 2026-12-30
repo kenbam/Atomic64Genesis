@@ -59,6 +59,7 @@ enum { BANDS = 32 };
 typedef struct { uint16_t color[64]; uint8_t reg[20]; int to; } band_t;
 extern band_t md_band[BANDS];
 extern int md_bands;
+extern bool md_cut;             /* the 68000's run ends here, before its time */
 extern uint16_t md_columns[40];    /* the vertical scroll of each column at the end of the picture: plane A, plane B */
 
 /* The 68000, one version for each machine */
@@ -69,6 +70,7 @@ void cpu68_irq_late(int level);         /* the same after one more instruction *
 void md_irq(void);                      /* sets the line again */
 void cpu68_save_window(bool open);       /* the save memory is in front of the ROM at 200000 from now on, or behind it */
 void cpu68_shift(uint32_t clocks);       /* the clock went back, a multiple of 20160 */
+void cpu68_break(void);                  /* from inside an access: the run stops after this instruction and looks again */
 void cpu68_stall(uint32_t clocks);      /* from inside an access: the picture chip holds the bus */
 void cpu68_start(const uint32_t *w);    /* D0-7, A0-7, PC, SR, the other stack pointer, time */
 
@@ -77,6 +79,8 @@ void md_frame(uint16_t pad);
 void md_sound_check(void);
 void md_poll(void);                        /* only with SOUND: called during md_frame, 56 lines apart at most */
 uint32_t md_read(uint32_t a, int size);
+bool md_same(uint32_t a, uint32_t bits, uint32_t t0, uint32_t t1);
+uint32_t md_change(uint32_t a, uint32_t bits, uint32_t t);
 void md_write(uint32_t a, uint32_t v, int size);
 int md_irq_ack(int level);
 uint8_t md_z80_read(uint16_t a);

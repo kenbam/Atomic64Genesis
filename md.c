@@ -387,6 +387,11 @@ static void dma(uint32_t t) {
 
 static inline uint32_t line_of(uint32_t t) { return (t - md.frame_at) / LINE; }
 
+static bool hints_off;           /* this run goes on through line interrupts, as they are switched off */
+bool md_cut;                     /* it has to end now */
+static __attribute__((noinline)) void hints_again(int r, uint8_t change, uint32_t w) {
+    if (change && (r == 10 || (r == 0 && w & 0x10))) { md_cut = true; cpu68_break(); }
+}
 static void control(uint32_t w, uint32_t t) {
     if (md.second) {
         md.second = false;
@@ -400,6 +405,7 @@ static void control(uint32_t w, uint32_t t) {
         uint8_t old = md.reg[r];
         if (old != (uint8_t)w && (0x63882 >> r & 1)) band_to(t);      /* display on, backdrop, scrolling, shadow, window */
         md.reg[r] = w;
+        if (hints_off) hints_again(r, old ^ w, w);
         if (r < 19 && old != (uint8_t)w) md.reg_log[md.regs++ & 1023] = line_of(t) << 16 | r << 8 | (w & 0xFF);
         if (r < 2 && ((old ^ w) & (r ? 0x20 : 0x10))) {
             /* The 68000 notices an interrupt that waited for this one instruction later. Fatal Rewind needs it */
@@ -425,6 +431,31 @@ static uint32_t status(uint32_t t) {
     md.second = false;
     md.status_reads++;
     return s;
+}
+
+/* For a 68000 that waits, see cpu68.c. `bits`: those of the answer it looks at, `a`: the address, odd for the low byte */
+static uint32_t in_word(uint32_t a, uint32_t bits) { return bits > 0xFF || (a & 1) ? bits : bits << 8 | bits; }
+bool md_same(uint32_t a, uint32_t bits, uint32_t t0, uint32_t t1) {
+    bool second = md.second;
+    uint32_t reads = md.status_reads;
+    bool same = a & 8 ? line_of(t0) == line_of(t1) : !((status(t0) ^ status(t1)) & in_word(a, bits));
+    md.second = second; md.status_reads = reads;
+    return same;
+}
+/* When the answer changes next, or earlier */
+uint32_t md_change(uint32_t a, uint32_t bits, uint32_t t) {
+    uint32_t in = t - md.frame_at, from = md.frame_at;
+    if (in >= FRAME) in -= FRAME, from += FRAME;
+    const uint32_t h = in % LINE, line = t - h;
+    if (a & 8) return a & 1 ? t : line + LINE;
+    uint32_t first = from + FRAME;
+    #define AT(x) do { uint32_t x_ = (x); if ((int32_t)(x_ - t) > 0 && (int32_t)(x_ - first) < 0) first = x_; } while (0)
+    bits = in_word(a, bits);
+    if (bits & 8) AT(from + 37 * LINE);
+    if (bits & 4) { AT(line + 280); AT(line + 860); AT(line + LINE + 280); }
+    if (bits & 2) AT(md.dma_until);
+    if (bits & 0x80 && md.before_vint) AT(vint_at());
+    return first;
 }
 
 static void data(uint32_t v, uint32_t t) {
@@ -544,6 +575,18 @@ static void run68(uint32_t until) {
 #endif
     cpu68_run(until);
 }
+/* Line interrupts that are switched off, one of which waits already: more of them change nothing until the game switches them on or sets
+   another distance. Returns the line where they count again */
+static __attribute__((noinline)) int hints_skip(uint32_t f, int line, int next) {
+    const int every = md.reg[10];
+    hints_off = true; md_cut = false;
+    run68(f + (38 + 224) * LINE - 1);
+    hints_off = md_cut = false;
+    const uint32_t now = cpu68_time();
+    for (; next < 224 && (int32_t)(now - (f + (38 + next) * LINE)) >= 0; next = line + every) line = next + 1;
+    md.hcount = next - line;
+    return line;
+}
 void md_frame(uint16_t buttons) {
     uint32_t f = md.frame_at, v = vint_at();
     md.pad = buttons;
@@ -571,6 +614,7 @@ void md_frame(uint16_t buttons) {
     for (int line = 0; line < 224; ) {
         int next = line + md.hcount;
         if (next >= 224) { md.hcount -= 224 - line; break; }
+        if (md.hint && !(md.reg[0] & 0x10)) { line = hints_skip(f, line, next); continue; }
         run68(f + (38 + next) * LINE);
         md.hcount = md.reg[10];
         md.hint = true;
