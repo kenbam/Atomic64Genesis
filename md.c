@@ -277,6 +277,9 @@ static void z_control(int state, uint32_t t) {
     if (state == 1 && !ran) md.z_from = (t + 14) / 15 * 15 - 15 * (uint32_t)md.z.cyc;
 }
 
+#ifdef N64
+_Static_assert((offsetof(md_t, regs) & 0x1FFF) == 0x1C20, "place4 was measured for this");
+#endif
 /* ---- Picture chip ---- */
 static int level(void) { return md.vint && (md.reg[1] & 0x20) ? 6 : md.hint && (md.reg[0] & 0x10) ? 4 : 0; }
 static void irq(void) { cpu68_irq(level()); }

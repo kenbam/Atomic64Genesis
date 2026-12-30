@@ -47,6 +47,9 @@ static uint8_t genesis(uint32_t w) {
 }
 
 int main(void) {
+    /* The games have their stacks at the end of the work RAM. Ours began at the same place of the data cache */
+    uint8_t *lower = __builtin_alloca(0xC80);
+    __asm__ volatile("" :: "r"(lower));
 #ifdef PRINT
     debug_init_isviewer();
 #endif

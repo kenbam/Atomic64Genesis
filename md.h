@@ -43,7 +43,9 @@ typedef struct {
     int ta, ta_from, tb, tb_from, fm_mode, fm_reg;
     uint8_t io[16], pad;
     /* For the picture and the sound to come, and for comparing */
-    uint32_t reg_log[1024], regs;
+    uint32_t reg_log[1024];
+    uint8_t place4[0x1300];     /* what follows isn't where the 68000's registers are in the data cache */
+    uint32_t regs;
     /* What this frame's sound is made from, sorted by time, in master clocks from the start of the frame. `lost`: more than fit, ever */
     uint32_t *samples, sample_n;                /* the sixth voice's converter: time << 8 | value */
     uint32_t *notes, note_n, lost;              /* all else: time / 32 << 17 | register << 8 | value. Register 0x1FF is the PSG */
