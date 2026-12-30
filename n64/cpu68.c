@@ -6,6 +6,7 @@
 #include "../m64k/tlb.h"
 #include "../save.h"
 #include "cpu68.h"
+#include "../state.h"
 #ifdef JIT68
 #include "../jit68/jit68.h"
 #endif
@@ -55,9 +56,9 @@ static __attribute__((noinline)) void find_wait(void) {
 }
 
 #ifdef JIT68
+static struct { uint32_t pc, path; int turn; } known[4];
 /* Leaves out the turns of a loop that changes nothing, but for a rest that ends as if all of them had run */
 static __attribute__((noinline)) void skip_idle(void) {
-    static struct { uint32_t pc, path; int turn; } known[4];
     static int oldest, misses;
     extern uint32_t jit68_on;
     if (misses > 32 && misses++ & (misses > 256 ? 63 : 7)) return;    /* a game that never waits like this isn't asked each time */
@@ -346,3 +347,15 @@ void cpu68_start(const uint32_t *w) {
     }
 }
 int cpu68_waits(uint32_t *to) { for (int i = 0; i < waiting; i++) to[i] = waits[i]; return waiting; }
+
+void cpu68_parts(state_part part) { part(&m64k, sizeof m64k); }
+void cpu68_restored(void) {
+    late = 0;
+    waiting = 0;
+    m64k_set_idle_pcs(waits, 0);
+#ifdef JIT68
+    memset(known, 0, sizeof known);
+    jit68_init();
+#endif
+    if (save_in_rom) cpu68_save_window(save_open);
+}

@@ -1043,8 +1043,14 @@ jit68_poll jit68_polls(uint32_t at, const uint32_t *aregs) {
     return known->answer = polls(known->pc, aregs);
 }
 bool jit68_inside(uint32_t a) { return a >= (uint32_t)code && a < (uint32_t)(code + sizeof code / 4); }
+static uint32_t lent;
+uint8_t *jit68_lend(uint32_t bytes) {
+    lent = bytes;
+    jit68_init();
+    return (uint8_t *)code + sizeof code - lent;
+}
 void jit68_init(void) {
-    jit68 = (jit_t){.code = code, .end = code + sizeof code / 4, .site_max = 1000, .blocks = blocks, .block_max = BLOCKS, .cleared = cleared};
+    jit68 = (jit_t){.code = code, .end = code + (sizeof code - lent) / 4, .site_max = 1000, .blocks = blocks, .block_max = BLOCKS, .cleared = cleared};
     memset(jit68_cold, COLD68, sizeof jit68_cold);
     memset(changes, 0, sizeof changes);
     memset(operand, 0, sizeof operand);

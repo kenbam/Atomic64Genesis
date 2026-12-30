@@ -12,6 +12,8 @@ extern m64k_t m64k;
 #include "picture.h"
 #include "../save.h"
 #include "save_cart.h"
+#include "keep.h"
+#include "panel.h"
 #ifdef SOUND
 #include "sound_out.h"
 #include "../sound/ring.h"
@@ -40,6 +42,21 @@ static uint32_t pad_get(void) {
     si_wait();
     return b[0] >> 8 & 0xC0 ? 0 : b[1];
 }
+static uint32_t pad_now(void) { pad_ask(); pad_fetch(); return pad_get(); }
+enum { PANEL = 0x3010, HELD = 30 };     /* Z, Start and R, for half a second */
+/* Asked once in each frame. The game doesn't see the three buttons. true: the panel was open */
+static __attribute__((noinline)) bool asks_panel(uint32_t *pressed) {
+    static uint32_t fields;             /* since the start, whatever the game's own clock says */
+    static int held;
+    fields++;
+    if ((*pressed >> 16 & PANEL) != PANEL) { held = 0; return false; }
+    *pressed = 0;
+    if (++held != HELD) return false;
+    sound_rest();
+    panel(pad_now, fields);
+    pad_ask();
+    return true;
+}
 static uint8_t genesis(uint32_t w) {
     int x = (int8_t)(w >> 8), y = (int8_t)w, k = w >> 16;
     return ((k & 0x0800) || y > 40 ? 1 : 0) | ((k & 0x0400) || y < -40 ? 2 : 0) | ((k & 0x0200) || x < -40 ? 4 : 0) | ((k & 0x0100) || x > 40 ? 8 : 0)
@@ -65,6 +82,7 @@ int main(void) {
 #endif
     md_start((const uint8_t *)start, rom, rom, size, ram, vram);
     md_mix = false;
+    keep_start(rom + size, GAME_MOST - size);
     if (save_find(rom, size)) save_load();
     cpu68_save_start();
     picture_new();
@@ -72,7 +90,12 @@ int main(void) {
     uint32_t due = TICKS_READ();
     while (1) {
         pad_fetch();
-        md_frame(genesis(pad_get()));
+        uint32_t pressed = pad_get();
+        if (asks_panel(&pressed)) {
+            due = TICKS_READ();
+            continue;
+        }
+        md_frame(genesis(pressed));
         pad_ask();
         save_frame();
         /* When the console is too slow the game goes on at its speed, and up to two pictures in a row are left out */

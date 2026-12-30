@@ -1,4 +1,5 @@
 #include "md.h"
+#include "state.h"
 #include "save.h"
 #include <string.h>
 #include <stddef.h>
@@ -711,4 +712,15 @@ void md_start(const uint8_t *s, uint8_t *rom, const uint8_t *rom8, uint32_t rom_
     md.fm_at = w[96]; md.fm_busy = w[97]; md.fm_reg = 0x2A; fm_quiet();
     for (int i = 0; i < 16; i++) md.io[i] = w[100 + i];
     cpu68_start(w + 4);
+}
+
+void md_parts(state_part part) {
+    part(&md, sizeof md);
+    part(md.ram, 0x10000); part(md.vram, 0x10000);
+    part(&jumped, sizeof jumped); part(&hints_off, sizeof hints_off); part(&md_cut, sizeof md_cut);
+}
+void md_restored(void) {
+#ifdef Z80JIT
+    z80jit_init(&md.z, md.zram, md.wmap);
+#endif
 }

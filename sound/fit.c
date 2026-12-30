@@ -1,4 +1,5 @@
 #include "fit.h"
+#include "../state.h"
 #include "layout.h"
 #include <string.h>
 
@@ -101,4 +102,12 @@ const uint32_t *fit(int base, int blocks, const uint32_t *notes, int *count, uin
     block -= blocks;
     if (block < 0) block = used = 0;
     return own ? own : notes;
+}
+
+void fit_parts(state_part part) {
+    part(&late_at, sizeof late_at); part(&late_n, sizeof late_n);
+    for (uint32_t i = 0; i < late_n; i++) part(&late[(late_at + i) % FIT_LATE], 4);
+    part(reg, sizeof reg); part(keys, sizeof keys);
+    part(&block, sizeof block); part(&used, sizeof used);
+    part(&slow, sizeof slow); part(&slow_at, sizeof slow_at); part(&slow_on, sizeof slow_on); part(&sways, sizeof sways);
 }

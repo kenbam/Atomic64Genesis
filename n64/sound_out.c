@@ -50,8 +50,13 @@ void sound_end(void) {
     first = next; waiting--;
     sound_times.left_out++;
 }
+static bool full;
+void sound_rest(void) {
+    WAIT((sound_let_in(), ring_last(), sound_runs() || waiting || ring_ahead()), "the sound", waiting, ring_ahead());
+    ring_feed();
+    full = false;
+}
 bool sound_short(void) {
-    static bool full;
     int ahead = ring_ahead();
     if (ahead >= RING_AHEAD) full = true;
     return full && ahead < 2;

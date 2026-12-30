@@ -591,6 +591,17 @@ void picture_show(void) {
     show();
 }
 
+bool picture_narrow(void) { return narrow[shown]; }
+uint16_t *picture_spare(int n) { return frame[(shown + n) % 3]; }
+uint16_t *picture_fourth(void) { data_cache_hit_writeback_invalidate(depth, sizeof depth); return depth; }
+void picture_turn(int n) {
+    shown = (shown + n) % 3;
+    data_cache_hit_writeback_invalidate(frame[shown], sizeof frame[0]);
+    narrow[shown] = false;
+    show();
+    WAIT(VI(4) < 100, "the screen", VI(4), 0);         /* until the next field begins with it */
+    WAIT(VI(4) >= 100, "the screen", VI(4), 0);
+}
 uint16_t *picture_page(void) { return UncachedAddr(frame[0]); }
 
 void picture_new(void) {

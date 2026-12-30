@@ -1,4 +1,5 @@
 #include "sound.h"
+#include "../state.h"
 #include <string.h>
 
 static int32_t base;                    // from the next job's start to the frame's, in eight master clocks
@@ -70,6 +71,12 @@ void sound_start(const sound_job_t *job) {
     for (int i = 0; i < 8; i++) SP[H_RAM / 4 + i] = job->words[i];
     SP_PC_ = PART_START;
     SP_STATUS_ = 1 << 0 | 1 << 2 | 1 << 3 | 1 << 5;     // clears halt, broke, interrupt and single step
+}
+// The RSP writes the block, so it is never taken from the CPU's cache. The rest of it is made new in each job
+void sound_parts(state_part part) {
+    uint8_t *b = (uint8_t *)(physical(block) | 0xA0000000);
+    part(&base, sizeof base);
+    part(b, R_CODE); part(b + R_SAMPLES, R_INPUT - R_SAMPLES); part(b + R_TAIL, R_EVENTS - R_TAIL);
 }
 int sound_frame(const uint32_t *samples, int sample_n, const uint32_t *notes, int note_n, uint32_t *out) {
     static sound_job_t job;

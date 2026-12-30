@@ -29,4 +29,5 @@ int ring_add(const uint32_t *samples, int sample_n, const uint32_t *notes, int n
 // Starts the next job if there is one. 0: the RSP is free for something else.
 int ring_run(void);
 void ring_feed(void);
+void ring_last(void);                   // instead of it when no more frames come: plays also fewer than RING_AHEAD
 int ring_ahead(void);                   // finished frames, with the ones in the output

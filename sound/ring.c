@@ -95,3 +95,7 @@ void ring_feed(void) {
         played++;
     }
 }
+void ring_last(void) {
+    if (finished != played) started = 1;
+    ring_feed();
+}

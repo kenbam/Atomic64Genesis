@@ -7,7 +7,7 @@ OPTS = -DN64 -DM64K_CONFIG_TIMING_ACCURACY=1 -DM64K_CONFIG_BROKEN_TAS=1 -DM64K_F
 N64_CFLAGS += -ffunction-sections $(OPTS) -O2 -Wno-error -I../z80 -I../m64k
 N64_ASFLAGS += $(OPTS) -I../z80 -I../m64k
 VPATH = .. ../z80 ../m64k ../jit ../jit68 ../sound ../sound/rsp
-OBJ = $(addprefix $(BUILD_DIR)/,play.o game.o save_cart.o cpu68.o md.o save.o n64z80.o m64k.o tlb.o trap.o m64k_asm.o pad.o n64z80_asm.o jit.o z80jit.o jit68.o picture.o rsp_cells.o sound_out.o ring.o fit.o sound.o rsp.o)
+OBJ = $(addprefix $(BUILD_DIR)/,play.o game.o save_cart.o cpu68.o md.o save.o n64z80.o m64k.o tlb.o trap.o m64k_asm.o pad.o n64z80_asm.o jit.o z80jit.o jit68.o picture.o rsp_cells.o keep.o panel.o sound_out.o ring.o fit.o sound.o rsp.o)
 # The functions that run most go first, each at the address it was measured at in code_order.ld. One that grows too large stops the link
 N64_LDFLAGS := $(subst -Tn64.ld,-T$(CURDIR)/order.ld,$(N64_LDFLAGS))
 $(BUILD_DIR)/atomic64genesis.elf: order.ld

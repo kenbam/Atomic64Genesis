@@ -54,6 +54,16 @@ Start `genesis.z64` from a SummerCart64, or in an emulator. Controls: the stick 
 
 `sound/README.md` has the details of the sound.
 
+## Keep a place and go back to it
+
+Hold Z, R and Start for half a second. The game stops, and a panel opens over it:
+
+- **Save here** keeps this moment. There is one place, so it replaces the one before.
+- **Go back** goes to the kept place. The small picture shows where that is.
+- **Continue**, or B, closes the panel.
+
+The place is in the memory of the N64 and is gone when the console is off or the menu is back. The game's own saves are apart from it: going back doesn't change them.
+
 ## What is missing
 
 - Games of more than 4 MB, and bank switching.
@@ -77,6 +87,7 @@ Start `genesis.z64` from a SummerCart64, or in an emulator. Controls: the stick 
 | [N64-Z80](https://github.com/mike-r129/N64-Z80), commit `db55991622bfba22ae04d7fa5e53fe006137f842` | mike-r129 | MIT (`z80/LICENSE`) | Z80 interpreter, changed where the Genesis differs (marked "CHANGED for the Genesis") |
 | [z80](https://github.com/superzazu/z80) | Nicolas Allemand | MIT (`z80/reference/z80.LICENSE`) | reference core and cycle tables of the Z80 |
 | [ares](https://github.com/ares-emulator/ares), commit `0aafd85789215e84e1e43415c07d4c88461b7899` | ares team, Near et al | ISC (`sound/sim/LICENSE-ares`) | `sound/sim/` follows its RSP pipeline model |
+| [Firple](https://github.com/negset/Firple) Bold, 6.200 | negset, from Fira Code and IBM Plex Sans JP | SIL Open Font License 1.1 (`n64/LICENSE-Firple`) | the letters of the panel, `n64/letters.h`, drawn by `tools/letters.py` |
 | [Reality Development Kit](https://github.com/n64brew/realitydevkit), commit `9f395229289d958aa879eb2206f86d0891c6b18e`, successor of [libdragon](https://github.com/DragonMinded/libdragon) | N64brew, Jennifer Taylor, Giovanni Bajo and others | Unlicense | everything that talks to the N64. Not in this repository |
 
 [Nuked-OPN2](https://github.com/nukeykt/Nuked-OPN2) (LGPL-2.1-or-later) and [Genesis Plus GX](https://github.com/ekeeke/Genesis-Plus-GX) (non-commercial license) were used as references, as separate programs. None of their code is here.

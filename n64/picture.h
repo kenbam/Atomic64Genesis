@@ -28,4 +28,9 @@ void md_poll(void);                /* every few ms: the RSP's next job, and the 
 void picture_show(void);        /* waits for the RDP and shows the last one from the next blank on */
 uint16_t *picture_page(void);     /* the picture on the screen after picture_start(), for a page of text, uncached */
 const uint16_t *picture_last(void);     /* 320 by 240 */
+/* For the panel, while the RDP is still: the pages after the one on the screen, 1 or 2, to draw into with the CPU, and to show one, 320 wide */
+bool picture_narrow(void);      /* only the first 256 of each line are shown, as wide as 320 */
+uint16_t *picture_spare(int n);
+uint16_t *picture_fourth(void);     /* one more, never on the screen. The next picture overwrites it */
+void picture_turn(int n);
 #endif

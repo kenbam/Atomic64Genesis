@@ -1,5 +1,6 @@
 #include <string.h>
 #include "save.h"
+#include "state.h"
 
 uint8_t save_ram[SAVE_SIZE] __attribute__((aligned(16)));
 uint64_t save_changed;
@@ -162,3 +163,4 @@ bool save_write(uint32_t a, uint32_t v, int size) {
     }
     return false;
 }
+void save_parts(state_part part) { part(&save_open, sizeof save_open); part(&ee, sizeof ee); part(&chip, sizeof chip); }

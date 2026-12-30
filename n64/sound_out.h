@@ -7,6 +7,7 @@ void sound_begin(void);         /* after picture_start() */
 void sound_new(void);           /* a frame has ended: its lists wait until the picture lets them in */
 void sound_let_in(void);        /* they may go to the RSP now */
 void sound_end(void);           /* before the next frame. If the ring has no room, they wait for it */
+void sound_rest(void);          /* plays all that is left, then the RSP and the output are still */
 bool sound_runs(void);          /* starts a waiting job. false: the RSP is free for the picture */
 void sound_look(void);          /* the tests: counts `shapes` and `csm` */
 bool sound_short(void);         /* less than two frames ahead: leave out a picture */
