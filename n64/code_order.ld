@@ -37,7 +37,6 @@
 . = ALIGN(32); */md.o(.text.md_z80_read) /* at 0x80006100 */
 . = ALIGN(32); */md.o(.text.to_save) /* at 0x800062C0 */
 . = ALIGN(32); */cpu68.o(.text.cpu68_stall) /* at 0x80006320 */
-. = ALIGN(32); */md.o(.text.z_run) /* at 0x80006360 */
 . = ALIGN(32); */md.o(.text.md_write) /* at 0x80006A20 */
 . = ALIGN(32); */libc.a:libc_a-memchr.o(.text) /* at 0x800074A0 */
 . += 512;

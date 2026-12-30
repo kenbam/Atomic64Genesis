@@ -240,6 +240,22 @@ static __attribute__((noinline)) bool halted_until(uint32_t until) {
     z->r = (z->r & 0x80) | ((z->r + n) & 0x7F);
     return true;
 }
+/* A Z80 that jumps to where it is until an interrupt comes, with or without an EI before it. Leaves out whole turns */
+static __attribute__((noinline)) void jumps_until(uint32_t until) {
+    z80 *z = &md.z;
+    const uint8_t *m = md.zram;
+    uint32_t pc = z->pc, from, turn, steps = 1;
+    if (pc >= 0x1FFD || !pc) return;
+    if (m[pc] == 0xC3 && (from = m[pc + 1] | m[pc + 2] << 8) + 1 == pc && m[from] == 0xFB) turn = 14, steps = 2;
+    else if (m[pc] == 0xFB && m[pc + 1] == 0xC3 && (from = m[pc + 2] | m[pc + 3] << 8) == pc) turn = 14, steps = 2;
+    else if (m[pc] == 0xC3 && from == pc) turn = 10;
+    else if (m[pc] == 0x18 && m[pc + 1] == 0xFE) from = pc, turn = 12;
+    else return;
+    if (z->irq_line || z->int_pending || z->nmi_pending || z->mem_ptr != from || (steps == 2 && !(z->iff1 && z->iff2))) return;
+    const uint32_t n = (until - (uint32_t)z->cyc - 1) / turn;
+    z->cyc += n * turn;
+    z->r = (z->r & 0x80) | ((z->r + n * steps) & 0x7F);
+}
 static void z_run(uint32_t t) {
     if (md.zstate != 1) return;
     int32_t left = t - z_time();
@@ -254,7 +270,9 @@ static void z_run(uint32_t t) {
     while ((int32_t)(until - (uint32_t)md.z.cyc) > 0) {
         if (md.z.halted && halted_until(until)) break;
         if (md_mix && md.z.pc == MIX_HEAD) mix(until);
-        core_run(&md.z, until, &last);
+        if (until - (uint32_t)md.z.cyc > 100) jumps_until(until);
+        /* In pieces, to notice when it has nothing more to do */
+        core_run(&md.z, until - (uint32_t)md.z.cyc > 4000 ? (uint32_t)md.z.cyc + 3000 : until, &last);
 #ifdef STEPS
         void watch(const char *);
         watch("Z80");
