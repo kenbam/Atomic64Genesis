@@ -85,6 +85,4 @@ void md_write(uint32_t a, uint32_t v, int size);
 int md_irq_ack(int level);
 uint8_t md_z80_read(uint16_t a);
 extern bool md_mix;                     /* only to see the lower bound: Contra's sample loop in C */
-extern uint32_t (*md_clock)(void);      /* for times, may be NULL */
-extern uint32_t md_time_z80;
 #endif

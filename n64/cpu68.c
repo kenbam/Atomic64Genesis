@@ -218,9 +218,6 @@ uint32_t trap(int64_t *r, uint32_t a, uint32_t at, uint32_t cause) {
     a &= 0xFFFFFF;
     traps68++;
     empty_queue();
-#ifdef TICKS
-    uint32_t others = md_time_z80;
-#endif
     live = r[5];
 #ifdef JIT68
     if (a - 0xC00004 < 5) skip_turns(r, a, at, op >> 26);
@@ -248,7 +245,7 @@ uint32_t trap(int64_t *r, uint32_t a, uint32_t at, uint32_t cause) {
         r[5] = 0;
     }
 #ifdef TICKS
-    ticks68 += TICKS_READ() - (uint32_t)r[29] - (md_time_z80 - others);
+    ticks68 += TICKS_READ() - (uint32_t)r[29];
 #endif
     return next;
 }

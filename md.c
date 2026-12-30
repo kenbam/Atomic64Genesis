@@ -11,8 +11,6 @@ md_t md __attribute__((aligned(8192)));
 _Static_assert(offsetof(md_t, reg) == 0x2700 && offsetof(md_t, rmap) == 0x2E00 && offsetof(md_t, wmap) == 0x4760, "see md.h");
 #endif
 bool md_mix;
-uint32_t (*md_clock)(void);
-uint32_t md_time_z80;
 
 #define RD16(p, a) (*(uint16_t *)((p) + (a)))
 #ifdef N64
@@ -233,11 +231,19 @@ out:
     z->mem_ptr = MIX_HEAD;
 }
 
+/* A stopped Z80 does nothing, four cycles at a time, until an interrupt. False: one comes now */
+static __attribute__((noinline)) bool halted_until(uint32_t until) {
+    z80 *z = &md.z;
+    if ((z->iff1 && (z->irq_line || z->int_pending)) || z->nmi_pending || z->iff_delay) return false;
+    uint32_t n = (until - (uint32_t)z->cyc + 3) / 4;
+    z->cyc += 4 * n;
+    z->r = (z->r & 0x80) | ((z->r + n) & 0x7F);
+    return true;
+}
 static void z_run(uint32_t t) {
     if (md.zstate != 1) return;
     int32_t left = t - z_time();
     if (left <= 0) return;
-    uint32_t c0 = md_clock ? md_clock() : 0;
     uint32_t until = md.z.cyc + (left + 14) / 15;
     uint16_t last;
     n64z80_set_wmap(md.wmap);
@@ -246,6 +252,7 @@ static void z_run(uint32_t t) {
     z80jit_use(!md_mix);
 #endif
     while ((int32_t)(until - (uint32_t)md.z.cyc) > 0) {
+        if (md.z.halted && halted_until(until)) break;
         if (md_mix && md.z.pc == MIX_HEAD) mix(until);
         core_run(&md.z, until, &last);
 #ifdef STEPS
@@ -253,7 +260,6 @@ static void z_run(uint32_t t) {
         watch("Z80");
 #endif
     }
-    if (md_clock) md_time_z80 += md_clock() - c0;
 }
 
 static void z_reset(void) {
