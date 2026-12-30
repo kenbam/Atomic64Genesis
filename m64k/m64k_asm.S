@@ -548,7 +548,7 @@ _m64k_asmrun:
     #endif
 
 #ifdef JIT68
-#define MAIN_OR_JIT68 jit68_look       /* translated code may begin after a jump, see jit68_asm.S */
+#define MAIN_OR_JIT68 jit68_look       /* translated code may begin after a jump or an instruction it doesn't have, see jit68_asm.S */
     j jit68_look
     nop
 #else
@@ -1996,12 +1996,12 @@ op_div_finish:
     bnez t3, 1f
     sub m_cycles, rmw_cyctable
 1:  .set reorder
-    j main_loop
+    j MAIN_OR_JIT68
 op_div_overflow:
     not32sx flag_nv
     not32 flag_nv
     zx64 flag_zc
-    j main_loop
+    j MAIN_OR_JIT68
 
 OP(group_logical):
     li opsize, 0
@@ -3173,7 +3173,7 @@ OP(mvfsr):
     lh_m68k t0, eaptr               # dummy read before write
     move result, t1
     sh_m68k result, eaptr
-    j main_loop
+    j MAIN_OR_JIT68
 
 OP(mvccr):
     li opsize, 2
@@ -3187,7 +3187,7 @@ OP(mvccr):
     and t0, CCR_MASK
     or t0, t1
     sw_ctx t0, M64K_OFF_SR
-    jal_and_j reload_sr, main_loop
+    jal_and_j reload_sr, MAIN_OR_JIT68
 
 OP(mvtsr):
     check_supervisor
@@ -3199,7 +3199,7 @@ OP(mvtsr):
     lhu_m68k t0, eaptr
     and t0, SR_MASK
     sw_ctx t0, M64K_OFF_SR
-    jal_and_j reload_sr, main_loop
+    jal_and_j reload_sr, MAIN_OR_JIT68
 
 OP(rmw_sr_imm):
     andi t0, opcode, 1<<6           # check if the access is just to CCR or the full SR
@@ -3217,7 +3217,7 @@ rmw_sr_start:
     lw_ctx t1, M64K_OFF_SR         # load SR
     jal rmw_op                      # execute operation
     sw_ctx t0, M64K_OFF_SR         # store modified SR
-    jal_and_j reload_sr, main_loop  # reload flags / stack pointer
+    jal_and_j reload_sr, MAIN_OR_JIT68  # reload flags / stack pointer
 
 OP(andi_sr):
     lax rmw_op, op_andi_sr_impl
@@ -3281,11 +3281,11 @@ OP(mvusp):
     bnez t0, mvusp_read        # See if it's read or write
     lw_ctx t2, M64K_OFF_AREGS,t1
     sw_ctx t2, M64K_OFF_USP
-    j main_loop
+    j MAIN_OR_JIT68
 mvusp_read:
     lw_ctx t2, M64K_OFF_USP
     sw_ctx t2, M64K_OFF_AREGS,t1
-    j main_loop
+    j MAIN_OR_JIT68
 
 #if M64K_CONFIG_TIMING_ACCURACY >= 1
 cyc_leapea_penalty:
@@ -4036,16 +4036,16 @@ OP(scc):
     #if M64K_CONFIG_TIMING_ACCURACY >= 1
     .set noreorder
     andi t0, opcode, 0b110000          # check EA mode (register Dn/An)
-    bnezl t0, main_loop                # if EA is not register direct
+    bnezl t0, MAIN_OR_JIT68                # if EA is not register direct
      use_cycles 8                      #  go back to main loop with 8 cycles (fixed)
-    bltzl result, main_loop            # if result is negative ("true")
+    bltzl result, MAIN_OR_JIT68            # if result is negative ("true")
      use_cycles 6                      #  go back to main loop with 6 cycles (fixed)
     .set reorder
     use_cycles 4                       # if result is positive, use 4 cycles
     #else
     use_cycles 6                       # use an approximated average of 6 cycles among all cases
     #endif
-    j main_loop
+    j MAIN_OR_JIT68
 
     .section .sdata
 opcctable:

@@ -22,7 +22,6 @@
 . = ALIGN(32); */md.o(.text.status) /* at 0x80004B80 */
 . = ALIGN(32); */md.o(.text.md_change) /* at 0x80004CA0 */
 . = ALIGN(32); */md.o(.text.fm_advance) /* at 0x80004E80 */
-. = ALIGN(32); */trap.o(.text) /* at 0x80004FC0 */
 . = ALIGN(32); */z80jit.o(.text.write_at) /* at 0x80005340 */
 . = ALIGN(32); */jit.o(.text.jit_begin) /* at 0x80005580 */
 . = ALIGN(32); */md.o(.text.hints_again) /* at 0x800055A0 */
