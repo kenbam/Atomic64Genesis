@@ -24,7 +24,9 @@ static uint8_t high[PLANES][128];       /* cells with priority in each row */
 static uint32_t base[PLANES], shape;
 static uint16_t frame[3][320 * 240] __attribute__((aligned(64)));
 static uint16_t tlut[2][BANDS][192] __attribute__((aligned(16)));      /* 64 clear colors, those of the band, 64 clear ones */
-static uint64_t list[2][8192] __attribute__((aligned(64)));
+static uint64_t list[16384] __attribute__((aligned(64)));      /* a new one begins when the RDP is done with the last */
+enum { ENOUGH = 16384 - 512 - 128 * BANDS };                    /* from here on only what each band needs */
+#define FULL (p - (uint64_t *)UncachedAddr(list) > ENOUGH)
 static int turn, shown;
 static bool narrow[3];                  /* 256 pixels wide: a Genesis shows them as wide as 320 */
 static uint64_t *p;
@@ -245,7 +247,7 @@ static __attribute__((noinline)) bool columns(const uint8_t *reg, int k, int w, 
                 if (n > h - v) n = h - v;
                 bool any = !prio;
                 for (int r = v >> 3; r <= (v + n - 1) >> 3; r++) any |= high[k][r];
-                if (!any) continue;
+                if (!any || FULL) continue;
                 CMD(0x26, 0, 0);
                 CMD(0x34, u << 14 | v << 2, (u + 15) << 14 | (v + n - 1) << 2);
                 part(from, to, l, l + n, u + from - left, v);
@@ -262,7 +264,7 @@ static void plane(const uint8_t *reg, int k, int w, int h, int x0, int x1, int y
     CMD(0x28, 0, 0);
     CMD(0x3D, 2 << 21 | 1 << 19 | (w - 1), phys(pixels[k]));
     CMD(0x35, 2 << 21 | 1 << 19 | (w / 8) << 9, 0 << 24 | mask << 4);
-    for (int y = y0; y < y1; ) {
+    for (int y = y0; y < y1 && !FULL; ) {
         int v[8], s[8], n = 0;
         for (; n < lines && y + n < y1; n++) {
             int l = y + n;
@@ -392,7 +394,7 @@ static void sprites(int y0, int y1, bool prio, bool shading) {
         uint32_t lines = chain[n].lines;
         if (y < y0) lines = y0 - y < 32 ? lines >> (y0 - y) << (y0 - y) : 0;
         if (y1 - y < 32) lines = y1 > y ? lines & ((1u << (y1 - y)) - 1) : 0;
-        if (!lines) continue;
+        if (!lines || FULL) continue;
         pic.sprites++;
         if (!masking && chain[n].depth != deep) {
             deep = chain[n].depth;
@@ -515,7 +517,7 @@ bool picture(void) {
     if (q - cells_at > most && !pic.whole) { most *= 2; show(); return false; }    /* more each time, so that it ends */
     most = 2 * PORTION;
     turn ^= 1;
-    p = UncachedAddr(list[turn]);
+    p = UncachedAddr(list);
     #define REG(b) ((b) < md_bands ? md_band[b].reg : md.reg)
     #define COLOR(b) ((b) < md_bands ? md_band[b].color : md.color)
     #define TO(b) ((b) < md_bands ? md_band[b].to : 224)
@@ -561,8 +563,8 @@ bool picture(void) {
             }
     }
     CMD(0x29, 0, 0);
-    pic.dwords = p - (uint64_t *)UncachedAddr(list[turn]);
-    assertf(pic.dwords < 8192, "list too long");
+    pic.dwords = p - (uint64_t *)UncachedAddr(list);
+    assertf(pic.dwords <= 16384, "list too long");
     pic.t_planes = t1 - t;
     pic.t_list = TICKS_READ() - t1;
 #ifdef STEPS
@@ -575,7 +577,7 @@ bool picture(void) {
     MI(0) = 0x800;                      /* clear the flag */
     running = true;
     DPC(3) = 0x3C0 | 1;                 /* clear the counters, lists from the main memory */
-    DPC(0) = phys(list[turn]);
+    DPC(0) = phys(list);
     DPC(1) = phys(p);
     shown = next;
     return true;
