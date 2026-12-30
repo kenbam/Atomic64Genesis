@@ -122,14 +122,41 @@ static void enter(uint32_t id, uint32_t tile) {
 /* So many new cells that making the list takes long: the RSP starts, and the sound's output goes on */
 static uint64_t *looked;
 static inline void busy(void) { if (q - looked > 1000) { looked = q; md_poll(); } }
+/* Many games write the same tiles again in every frame */
+static uint32_t sums[2048];             /* of each tile as it was drawn, 0 for none */
+static __attribute__((noinline)) void same_tiles(void) {
+    const uint64_t *news = (const uint64_t *)md.tile_new;
+    for (int i = 0; i < 256; i++) {
+        if (!news[i]) continue;
+        for (int t = i * 8; t < i * 8 + 8; t++) {
+            if (!md.tile_new[t]) continue;
+            const uint32_t *w = (const uint32_t *)(md.vram + t * 32);
+            uint32_t sum = 0;
+            for (int k = 0; k < 8; k++) sum = (sum ^ w[k]) * 0x9E3779B1u, sum ^= sum >> 15;
+            sum |= 1;
+            if (sum == sums[t]) md.tile_new[t] = 0; else sums[t] = sum;
+        }
+    }
+}
+/* Whether any part of the picture shows the window */
+static bool window(void) {
+    for (int b = 0; b <= md_bands; b++) { const uint8_t *g = b < md_bands ? md_band[b].reg : md.reg; if (g[17] & 0x9F || g[18] & 0x9F) return true; }
+    return false;
+}
 static void planes(void) {
     static const uint8_t sizes[4] = {32, 64, 64, 128};
     uint32_t to[PLANES] = {(md.reg[2] & 0x38) << 10, (md.reg[4] & 7) << 13, (md.reg[3] & (md.reg[12] & 1 ? 0x3C : 0x3E)) << 10};
     int wide = sizes[md.reg[16] & 3], tall = sizes[md.reg[16] >> 4 & 3];
     if (tall * wide > CELLS) tall = CELLS / wide;
     uint32_t now = md.reg[16] | (md.reg[12] & 1) << 8;
+    same_tiles();
     /* The maps */
     for (int k = 0; k < PLANES; k++) {
+        if (k == 2 && !window()) {
+            for (int c = 0; c < cells_in[k]; c++) leave(k * CELLS + c, seen[k][c] & 0x7FF);
+            cells_in[k] = 0; base[k] = 1;
+            continue;
+        }
         const uint16_t *map = (const uint16_t *)(md.vram + to[k]);
         if (base[k] != to[k] || shape != now) {
             for (int c = 0; c < cells_in[k]; c++) leave(k * CELLS + c, seen[k][c] & 0x7FF);
@@ -567,6 +594,7 @@ uint16_t *picture_page(void) { return UncachedAddr(frame[0]); }
 void picture_new(void) {
     memset(users, 0xFF, sizeof users);
     memset(cells_in, 0, sizeof cells_in);
+    memset(sums, 0, sizeof sums);
     memset(md.tile_new, 1, sizeof md.tile_new);
     shape = ~0u;
     WAIT((md_poll(), cells_left()), "the RSP, which draws the cells", SP(4), SP_PC);
