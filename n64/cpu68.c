@@ -35,24 +35,23 @@ void cpu68_break(void) { m64k.slice_break = 1; }
 void cpu68_shift(uint32_t t) { m64k.cycles -= t / 64 * 9; }
 static int ack(void *c, int level) { return md_irq_ack(level); }
 
-/* A waiting loop by its form: test or load a variable in memory, branch back to it on the flags. Nothing else happens in it. */
+/* The loops that wait for a variable in memory, see jit68_wait */
 static uint32_t waits[8];
 static int waiting, oldest;
+#ifdef STEPS
 static uint32_t word(uint32_t a) { return a < md.rom_size ? *(uint16_t *)(md.rom + a) : a >= 0xFF0000 ? *(uint16_t *)(md.ram + (a & 0xFFFE)) : 0; }
-static bool is_wait(uint32_t p) {
-    uint32_t op = word(p), a, n;
-    bool test = (op & 0xFF00) == 0x4A00 && (op & 0xC0) != 0xC0, load = (op & 0xC000) == 0 && (op & 0x3000) && (op & 0x1C0) == 0, compare = (op & 0xF000) == 0xB000 && (op & 0x1C0) < 0xC0;
-    if (!test && !load && !compare) return false;
-    int mode = op >> 3 & 7;
-    if ((op & 0x3F) == 0x38) { a = (int16_t)word(p + 2); n = 4; } else if ((op & 0x3F) == 0x39) { a = word(p + 2) << 16 | word(p + 4); n = 6; }
-    else if (mode == 2 || mode == 5) { a = m64k.aregs[op & 7] + (mode == 5 ? (int16_t)word(p + 2) : 0); n = mode == 5 ? 4 : 2; } else return false;
-    uint32_t b = word(p + n);
-    return (a & 0xFFFFFF) >= 0xE00000 && (b >> 8) >= 0x62 && (b >> 8) <= 0x6F && (b & 0xFF) == (uint8_t)-(n + 2);
-}
+#endif
 static __attribute__((noinline)) void find_wait(void) {
     uint32_t pc = m64k.pc & 0xFFFFFE;
-    for (int i = 0; i < waiting; i++) if (pc - waits[i] < 8) return;
-    for (uint32_t p = pc < 6 ? 0 : pc - 6; p <= pc; p += 2) if (is_wait(p)) { waits[waiting < 8 ? waiting++ : oldest++ & 7] = p; m64k_set_idle_pcs(waits, waiting); return; }
+    static uint32_t seen;
+    if (pc == seen) return;
+    seen = pc;
+    for (uint32_t p = pc < 10 ? 0 : pc - 10; p <= pc; p += 2) if (jit68_wait(p)) {
+        for (int i = 0; i < waiting; i++) if (waits[i] == p) return;
+        waits[waiting < 8 ? waiting++ : oldest++ & 7] = p;
+        m64k_set_idle_pcs(waits, waiting);
+        return;
+    }
 }
 
 void cpu68_run(uint32_t until) {

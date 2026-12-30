@@ -36,17 +36,19 @@ static uint32_t word(uint32_t a) {
 static uint32_t dword(uint32_t a) { return word(a) << 16 | word(a + 2); }
 extern m64k_t m64k;
 static __attribute__((noinline)) bool waits(uint32_t p) {
-    uint32_t op = word(p), a, n;
+    uint32_t op = word(p), a, n = 2;
+    if ((op & 0xFF00) == 0x0C00) n = (op & 0xC0) == 0x80 ? 6 : 4; else if ((op & 0xFFC0) == 0x0800) n = 4;     /* a number before the address */
     int mode = op >> 3 & 7;
-    if ((op & 0x3F) == 0x38) { a = (int16_t)word(p + 2); n = 4; } else if ((op & 0x3F) == 0x39) { a = dword(p + 2); n = 6; }
-    else if (mode == 2 || mode == 5) { a = m64k.aregs[op & 7] + (mode == 5 ? (int16_t)word(p + 2) : 0); n = mode == 5 ? 4 : 2; } else return false;
+    if ((op & 0x3F) == 0x38) { a = (int16_t)word(p + n); n += 2; } else if ((op & 0x3F) == 0x39) { a = dword(p + n); n += 4; }
+    else if (mode == 2) a = m64k.aregs[op & 7]; else if (mode == 5) { a = m64k.aregs[op & 7] + (int16_t)word(p + n); n += 2; } else return false;
     uint32_t b = word(p + n);
-    return (a & 0xFFFFFF) >= 0xE00000 && (b >> 8) >= 0x62 && (b >> 8) <= 0x6F && (b & 0xFF) == (uint8_t)-(n + 2);
+    return (a & 0xFFFFFF) >= 0xE00000 && (b >> 8) >= 0x62 && (b >> 8) <= 0x6F && (b & 0xFF ? (int8_t)b : (int16_t)word(p + n + 2)) == -(int)(n + 2);
 }
 bool jit68_wait(uint32_t p) {
     uint32_t op = word(p);
     bool test = (op & 0xFF00) == 0x4A00 && (op & 0xC0) != 0xC0, load = (op & 0xC000) == 0 && (op & 0x3000) && (op & 0x1C0) == 0, compare = (op & 0xF000) == 0xB000 && (op & 0x1C0) < 0xC0;
-    return (test || load || compare) && waits(p);
+    bool number = ((op & 0xFF00) == 0x0C00 && (op & 0xC0) != 0xC0) || (op & 0xFFC0) == 0x0800;
+    return (test || load || compare || number) && waits(p);
 }
 
 /* ---- What an instruction is ---- */
@@ -987,12 +989,12 @@ static jit68_poll polls(uint32_t pc, const uint32_t *aregs) {
     if (q->what == MOVE68 && q->dst.mode == DN) {
         answer.reg = q->dst.reg;
         const ins *l = q + 1;
-        if (asked == n - 3 && l->src.mode == IMM && l->dst.mode == DN && l->dst.reg == answer.reg) {
-            if (l->what == BTST) answer.bits = 1u << (l->src.v & 31);
+        if (l->src.mode == IMM && l->dst.mode == DN && l->dst.reg == answer.reg) {
+            if (l->what == BTST && asked == n - 3) answer.bits = 1u << (l->src.v & 31);
             else if (l->what == AND68 && l->size == q->size) answer.bits = l->src.v;
         }
     } else if (q->what == AND68 && q->dst.mode == DN) {
-        if (asked == n - 2 && asked && q[-1].what == MOVEQ && q[-1].dst.reg == q->dst.reg) answer.bits = q[-1].src.v;
+        if (asked && q[-1].what == MOVEQ && q[-1].dst.reg == q->dst.reg) answer.bits = q[-1].src.v;
     } else if (q->what == BTST && q->src.mode == IMM && asked == n - 2) answer.bits = 1u << (q->src.v & 7);
     answer.bits &= q->size == 1 ? 0xFF : q->what == BTST ? 0xFF : 0xFFFF;
     return answer;
