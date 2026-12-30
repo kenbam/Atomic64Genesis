@@ -59,6 +59,7 @@ enum { BANDS = 32 };
 typedef struct { uint16_t color[64]; uint8_t reg[20]; int to; } band_t;
 extern band_t md_band[BANDS];
 extern int md_bands;
+extern uint16_t md_columns[40];    /* the vertical scroll of each column at the end of the picture: plane A, plane B */
 
 /* The 68000, one version for each machine */
 uint32_t cpu68_time(void);              /* now, also from inside an access */

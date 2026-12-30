@@ -286,10 +286,11 @@ int md_irq_ack(int taken) {
 /* BBB0GGG0RRR0 as the N64 wants it */
 static uint16_t color(uint32_t v) { return (v & 14) << 12 | (v >> 5 & 7) << 8 | (v >> 9 & 7) << 3 | 1; }
 
+uint16_t md_columns[40];
 /* The lines up to the one at time `t` have the vertical scroll there is now */
 static void lines_to(uint32_t t) {
     int l = (int)((t - md.frame_at) / LINE) - 38 + 1;
-    if (l > 224) l = 224;
+    if (l >= 224) { l = 224; if (md.lines_done < l) memcpy(md_columns, md.vsram, sizeof md_columns); }
     while (md.lines_done < l) { md.line_vs[md.lines_done][0] = md.vsram[0]; md.line_vs[md.lines_done++][1] = md.vsram[1]; }
 }
 band_t md_band[BANDS];
@@ -397,7 +398,7 @@ static void control(uint32_t w, uint32_t t) {
         int r = w >> 8 & 31;
         if (r > 23) return;
         uint8_t old = md.reg[r];
-        if (old != (uint8_t)w && (0x62882 >> r & 1)) band_to(t);      /* display on, backdrop, scrolling, window */
+        if (old != (uint8_t)w && (0x63882 >> r & 1)) band_to(t);      /* display on, backdrop, scrolling, shadow, window */
         md.reg[r] = w;
         if (r < 19 && old != (uint8_t)w) md.reg_log[md.regs++ & 1023] = line_of(t) << 16 | r << 8 | (w & 0xFF);
         if (r < 2 && ((old ^ w) & (r ? 0x20 : 0x10))) {

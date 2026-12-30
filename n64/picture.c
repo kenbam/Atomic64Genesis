@@ -26,8 +26,14 @@ static uint16_t frame[3][320 * 240] __attribute__((aligned(64)));
 static uint16_t tlut[2][BANDS][192] __attribute__((aligned(16)));      /* 64 clear colors, those of the band, 64 clear ones */
 static uint64_t list[2][8192] __attribute__((aligned(64)));
 static int turn, shown;
+static bool narrow[3];                  /* 256 pixels wide: a Genesis shows them as wide as 320 */
 static uint64_t *p;
 static uint16_t depth[320 * 240] __attribute__((aligned(64)));     /* only for sprites with priority behind one without */
+/* Shadow and highlight: SHADED where the picture gets dark, LIT where a cell has priority, even in its clear pixels */
+enum { LIT = 0x2000, EDGE = 0x5000, SHADED = 0x7FFF };
+static uint16_t cells_with_priority[128] __attribute__((aligned(16)));      /* a table of colors: clear without priority */
+static uint16_t operators[2][BANDS][48] __attribute__((aligned(16)));       /* for sprites: palette 3 without colors 14 and 15, only 15, only 14 */
+static bool masking;                    /* the planes go into `shade`, in the mode with depth */
 #define SPRITE_MODE (SOM_CYCLE_1 | SOM_TLUT_RGBA16 | SOM_ALPHACOMPARE_THRESHOLD | SOM_TF0_RGB | SOM_TF1_RGB | SOM_RGBDITHER_NONE | SOM_ALPHADITHER_NONE | SOM_COVERAGE_DEST_ZAP)
 
 #define CMD(op, hi, lo) (*p++ = (uint64_t)((uint32_t)(op) << 24 | (uint32_t)(hi)) << 32 | (uint32_t)(lo))
@@ -38,6 +44,8 @@ static inline uint32_t phys(const void *a) { return (uint32_t)a & 0x1FFFFFFF; }
 /* The RSP draws the cells, see rsp_cells.S. It is loaded once and gets a new list each picture */
 DEFINE_RSP_UCODE(rsp_cells);
 static uint64_t todo[2 * PLANES * CELLS] __attribute__((aligned(64)));
+#define shade todo      /* the RSP is done with its list before the RDP starts, and a new one begins after the RDP */
+_Static_assert(sizeof todo >= 2 * 320 * 240);
 static uint64_t *q, *cells_at;          /* the end of the list, and the first that the RSP hasn't got yet */
 static bool drawing;
 enum { PORTION = 450 };                 /* cells, less than 4 ms: then the sound gets its turn */
@@ -171,14 +179,62 @@ static void colors(int band, bool prio) {
     CMD(0x30, 0, 7 << 24 | 127 << 14);
 }
 
+static __attribute__((noinline)) void load_operators(int band) {
+    CMD(0x28, 0, 0); CMD(0x26, 0, 0);
+    CMD(0x3D, 2 << 19, phys(operators[turn][band]));
+    CMD(0x35, 0x180, 7 << 24);
+    CMD(0x30, 0, 7 << 24 | 47 << 14);
+}
+/* A part of a picture whose texture is loaded. The copy mode draws the last column and line too, and four pixels a step */
+static void part(int x0, int x1, int y0, int y1, int s, int t) {
+    int last = masking ? 0 : 1;
+    CMD(0x24, (x1 - last) << 14 | (y1 - last + 8) << 2, x0 << 14 | (y0 + 8) << 2);
+    *p++ = (uint64_t)((uint32_t)s << 21 | (uint32_t)(t << 5 & 0xFFFF)) << 32 | (masking ? 1 : 4) << 26 | 1 << 10;
+}
+static uint32_t across(const uint8_t *reg, int k, int l) {
+    int kind = reg[11] & 3;
+    return *(uint16_t *)(md.vram + ((reg[13] & 0x3F) << 10) + (kind == 3 ? 4 * l : kind == 2 ? 4 * (l & ~7) : 0) + 2 * k);
+}
+/* Every 16 pixels have a vertical scroll of their own. False: the lines differ too much for a list this long */
+static __attribute__((noinline)) bool columns(const uint8_t *reg, int k, int w, int h, int x0, int x1, int y0, int y1, bool prio) {
+    int runs = 1;
+    for (int y = y0 + 1; y < y1; y++) runs += across(reg, k, y) != across(reg, k, y - 1);
+    if (runs > 10) return false;
+    CMD(0x28, 0, 0);
+    CMD(0x3D, 2 << 21 | 1 << 19 | (w - 1), phys(pixels[k]));
+    CMD(0x35, 2 << 21 | 1 << 19 | 2 << 9, 0);
+    for (int y = y0, end; y < y1; y = end) {
+        uint32_t s = across(reg, k, y);
+        for (end = y + 1; end < y1 && across(reg, k, end) == s; end++) {}
+        for (int c = -1; c < 20; c++) {
+            int left = (int)(s & 15) + 16 * c, from = left < x0 ? x0 : left, to = left + 16 > x1 ? x1 : left + 16;
+            if (from >= to) continue;
+            /* The part of a column at the left edge has no scroll of its own */
+            uint32_t up = c >= 0 ? md_columns[2 * c + k] : md.reg[12] & 1 ? md_columns[38] & md_columns[39] : 0;
+            int u = (left - s) & (w - 1);
+            for (int l = y, n; l < end; l += n) {
+                int v = (l + up) & (h - 1);
+                n = end - l < 128 ? end - l : 128;
+                if (n > h - v) n = h - v;
+                bool any = !prio;
+                for (int r = v >> 3; r <= (v + n - 1) >> 3; r++) any |= high[k][r];
+                if (!any) continue;
+                CMD(0x26, 0, 0);
+                CMD(0x34, u << 14 | v << 2, (u + 15) << 14 | (v + n - 1) << 2);
+                part(from, to, l, l + n, u + from - left, v);
+            }
+        }
+    }
+    return true;
+}
+
 /* Columns x0 to x1 and lines y0 to y1 of a plane that is `w` pixels wide and `h` high */
 static void plane(const uint8_t *reg, int k, int w, int h, int x0, int x1, int y0, int y1, bool prio) {
+    if (k < 2 && reg[11] & 4 && columns(reg, k, w, h, x0, x1, y0, y1, prio)) return;
     int lines = 2048 / w, mask = __builtin_ctz(w);
     CMD(0x28, 0, 0);
     CMD(0x3D, 2 << 21 | 1 << 19 | (w - 1), phys(pixels[k]));
     CMD(0x35, 2 << 21 | 1 << 19 | (w / 8) << 9, 0 << 24 | mask << 4);
-    uint32_t table = (reg[13] & 0x3F) << 10;
-    int kind = reg[11] & 3;
     for (int y = y0; y < y1; ) {
         int v[8], s[8], n = 0;
         for (; n < lines && y + n < y1; n++) {
@@ -186,7 +242,7 @@ static void plane(const uint8_t *reg, int k, int w, int h, int x0, int x1, int y
             if (k == 2) { v[n] = l; s[n] = 0; }
             else {
                 v[n] = (l + md.line_vs[l][k]) & (h - 1);
-                s[n] = -*(uint16_t *)(md.vram + table + (kind == 3 ? 4 * l : kind == 2 ? 4 * (l & ~7) : 0) + 2 * k);
+                s[n] = -across(reg, k, l);
             }
             if (n && v[n] != v[0] + n) break;
         }
@@ -195,8 +251,7 @@ static void plane(const uint8_t *reg, int k, int w, int h, int x0, int x1, int y
             CMD(0x34, v[0] << 2, (w - 1) << 14 | (v[0] + n - 1) << 2);
             for (int i = 0, j; i < n; i = j) {
                 for (j = i + 1; j < n && s[j] == s[i]; j++) {}
-                CMD(0x24, (x1 - 1) << 14 | (y + j - 1 + 8) << 2, x0 << 14 | (y + i + 8) << 2);
-                *p++ = (uint64_t)((uint32_t)((s[i] + x0) & (w - 1)) << 21 | (uint32_t)((v[0] + i) << 5 & 0xFFFF)) << 32 | 4 << 26 | 1 << 10;
+                part(x0, x1, y + i, y + j, (s[i] + x0) & (w - 1), v[0] + i);
             }
         }
         y += n;
@@ -271,21 +326,48 @@ static void depths(uint32_t picture) {
     CMD(0x3E, 0, phys(depth));
 }
 
-/* The last in the chain first, on the lines y0 to y1 */
-static void sprites(int y0, int y1, bool prio) {
+/* With the palette `colors` of the 16 in the table: a sprite's parts that have the lines `lines` */
+static void sprite(const uint16_t *s, uint32_t lines, int colors) {
+    uint32_t e = s[2];
+    int y = (s[0] & 0x1FF) - 128, x = (s[3] & 0x1FF) - 128, w = (s[1] >> 10 & 3) + 1, h = 8 * ((s[1] >> 8 & 3) + 1);
+    CMD(0x27, 0, 0);
+    CMD(0x35, 2 << 21 | 0 << 19 | 1 << 9, 2 << 24 | colors << 20);
+    CMD(0x32, 0, 2 << 24 | 7 << 14 | (w * h - 1) << 2);
+    for (int top = 0, end; lines >> top; top = end) {
+        top += __builtin_ctz(lines >> top);
+        for (end = top; end < h && lines >> end & 1; end++) {}
+        for (int c = 0; c < w; c++) {
+            int from = e & 0x800 ? w - 1 - c : c, left = x + 8 * c, cut = left < 0 ? -left : 0;
+            if (left >= 320 || cut >= 8) continue;
+            int s0 = e & 0x800 ? 7 - cut : cut, t0 = from * h + (e & 0x1000 ? h - 1 - top : top);
+            CMD(0x24, (left + 8) << 14 | (y + end + 8) << 2, 2 << 24 | (left + cut) << 14 | (y + top + 8) << 2);
+            *p++ = (uint64_t)((uint32_t)s0 << 21 | (uint32_t)t0 << 5) << 32 | (uint32_t)(e & 0x800 ? 0xFC00 : 0x0400) << 16 | (e & 0x1000 ? 0xFC00 : 0x0400);
+        }
+        if (end == 32) break;
+    }
+}
+#define COMBINE(c) (*p++ = 0x3Cull << 56 | ((c) & 0x00FFFFFFFFFFFFFFull))
+#define DRAWN RDPQ_COMBINER1((ZERO, ZERO, ZERO, TEX0), (ZERO, ZERO, ZERO, TEX0))
+#define BLEND (SOM_BLENDING | SOM_READ_ENABLE | RDPQ_BLENDER((IN_RGB, IN_ALPHA, MEMORY_RGB, INV_MUX_ALPHA)))
+enum { HALF = 0x80, THIRD = 0x55 };
+
+/* The last in the chain first, on the lines y0 to y1. In a picture with shadow and highlight colors 14 and 15 of palette 3 only change what
+   is behind them. In sprites without priority they do that in `shade`. Those with priority make it darker or lighter at once */
+static void sprites(int y0, int y1, bool prio, bool shading) {
     bool deep = false;
     const uint16_t *t = sprite_table();
     for (int n = chained; n--; ) {
         const uint16_t *s = t + 4 * chain[n].at;
         uint32_t e = s[2];
-        if ((e >> 15) != prio) continue;
-        int y = (s[0] & 0x1FF) - 128, x = (s[3] & 0x1FF) - 128, w = (s[1] >> 10 & 3) + 1, h = 8 * ((s[1] >> 8 & 3) + 1);
+        bool operates = shading && (e >> 13 & 3) == 3;
+        if ((e >> 15) != prio || (masking && !operates)) continue;
+        int y = (s[0] & 0x1FF) - 128, w = (s[1] >> 10 & 3) + 1, h = 8 * ((s[1] >> 8 & 3) + 1);
         uint32_t lines = chain[n].lines;
         if (y < y0) lines = y0 - y < 32 ? lines >> (y0 - y) << (y0 - y) : 0;
         if (y1 - y < 32) lines = y1 > y ? lines & ((1u << (y1 - y)) - 1) : 0;
         if (!lines) continue;
         pic.sprites++;
-        if (chain[n].depth != deep) {
+        if (!masking && chain[n].depth != deep) {
             deep = chain[n].depth;
             mode(SPRITE_MODE | (deep ? SOM_ZSOURCE_PRIM | (prio ? SOM_Z_COMPARE : SOM_Z_WRITE) : 0));
             CMD(0x2E, 0, (prio ? 0x4000u : 0x1000u) << 16);
@@ -294,31 +376,27 @@ static void sprites(int y0, int y1, bool prio) {
         CMD(0x3D, 2 << 21 | 1 << 19 | 3, phys(md.vram + (e & 0x7FF) * 32));
         CMD(0x35, 2 << 21 | 1 << 19 | 1 << 9, 1 << 24);
         CMD(0x34, 0, 1 << 24 | 3 << 14 | (w * h - 1) << 2);
-        CMD(0x35, 2 << 21 | 0 << 19 | 1 << 9, 2 << 24 | (e >> 13 & 7) << 20);
-        CMD(0x32, 0, 2 << 24 | 7 << 14 | (w * h - 1) << 2);
-        for (int top = 0, end; lines >> top; top = end) {
-            top += __builtin_ctz(lines >> top);
-            for (end = top; end < h && lines >> end & 1; end++) {}
-            for (int c = 0; c < w; c++) {
-                int from = e & 0x800 ? w - 1 - c : c, left = x + 8 * c, cut = left < 0 ? -left : 0;
-                if (left >= 320 || cut >= 8) continue;
-                int s0 = e & 0x800 ? 7 - cut : cut, t0 = from * h + (e & 0x1000 ? h - 1 - top : top);
-                CMD(0x24, (left + 8) << 14 | (y + end + 8) << 2, 2 << 24 | (left + cut) << 14 | (y + top + 8) << 2);
-                *p++ = (uint64_t)((uint32_t)s0 << 21 | (uint32_t)t0 << 5) << 32 | (uint32_t)(e & 0x800 ? 0xFC00 : 0x0400) << 16 | (e & 0x1000 ? 0xFC00 : 0x0400);
-            }
-            if (end == 32) break;
+        if (masking) {
+            CMD(0x2E, 0, (uint32_t)SHADED << 16); sprite(s, lines, 9);
+            CMD(0x27, 0, 0); CMD(0x2E, 0, (uint32_t)LIT << 16); sprite(s, lines, 10);
+            continue;
         }
+        sprite(s, lines, operates ? 8 : e >> 13 & 7);
+        if (!operates || !prio) continue;
+        uint64_t was = SPRITE_MODE | (deep ? SOM_ZSOURCE_PRIM | SOM_Z_COMPARE : 0);
+        mode(was | BLEND);
+        COMBINE(RDPQ_COMBINER1((ZERO, ZERO, ZERO, TEX0), (TEX0, ZERO, PRIM, ZERO)));
+        CMD(0x3A, 0, HALF); sprite(s, lines, 9);
+        CMD(0x27, 0, 0); CMD(0x3A, 0, THIRD); sprite(s, lines, 10);
+        mode(was);
+        COMBINE(DRAWN);
     }
 }
 
-/* The lines y0 to y1, which have these registers */
-static void both(const uint8_t *reg, int band, int y0, int y1, bool prio) {
+/* The planes on the lines y0 to y1, which have these registers */
+static void behind(const uint8_t *reg, int y0, int y1, bool prio) {
     static const uint8_t sizes[4] = {32, 64, 64, 128};
     int w = 8 * sizes[md.reg[16] & 3], h = 8 * sizes[md.reg[16] >> 4 & 3], ww = md.reg[12] & 1 ? 512 : 256, shown = md.reg[12] & 1 ? 320 : 256;
-    colors(band, prio);
-    CMD(0x39, 0, 1);
-    uint64_t copy = SOM_CYCLE_COPY | SOM_TLUT_RGBA16 | SOM_ALPHACOMPARE_THRESHOLD;
-    mode(copy);
     plane(reg, 1, w, h, 0, shown, y0, y1, prio);
     /* The window takes the place of plane A: whole lines, and beside them whole columns */
     int wy = (reg[18] & 31) * 8, wx = (reg[17] & 31) * 16;
@@ -332,9 +410,53 @@ static void both(const uint8_t *reg, int band, int y0, int y1, bool prio) {
         if (a0 < a1) plane(reg, 0, w, h, a0, a1, rest0, rest1, prio);
         if (b0 < b1) plane(reg, 2, ww, 256, b0, b1, rest0, rest1, prio);
     }
+}
+static bool shades(const uint8_t *reg) { return reg[12] & 8 && reg[1] & 0x40; }
+static void both(const uint8_t *reg, int band, int y0, int y1, bool prio) {
+    colors(band, prio);
+    if (shades(reg)) load_operators(band);
+    CMD(0x39, 0, 1);
+    mode(SOM_CYCLE_COPY | SOM_TLUT_RGBA16 | SOM_ALPHACOMPARE_THRESHOLD);
+    behind(reg, y0, y1, prio);
     mode(SPRITE_MODE);
-    *p++ = 0x3Cull << 56 | (RDPQ_COMBINER1((ZERO, ZERO, ZERO, TEX0), (ZERO, ZERO, ZERO, TEX0)) & 0x00FFFFFFFFFFFFFFull);
-    sprites(y0, y1, prio);
+    COMBINE(DRAWN);
+    sprites(y0, y1, prio, shades(reg));
+}
+/* Before anything else is in the picture: where these lines get dark. What it draws into the picture is covered later */
+static __attribute__((noinline)) void mask(const uint8_t *reg, int band, int y0, int y1, uint32_t picture) {
+    CMD(0x27, 0, 0);
+    CMD(0x3F, 2 << 19 | 319, phys(shade));
+    mode(SOM_CYCLE_FILL);
+    CMD(0x37, 0, 0xFFFCFFFC);
+    CMD(0x36, 319 << 14 | (y1 + 7) << 2, (y0 + 8) << 2);
+    CMD(0x27, 0, 0);
+    CMD(0x3F, 2 << 19 | 319, picture);
+    CMD(0x3E, 0, phys(shade));
+    CMD(0x28, 0, 0);
+    CMD(0x3D, 2 << 19, phys(cells_with_priority));
+    CMD(0x35, 0x100, 7 << 24);
+    CMD(0x30, 0, 7 << 24 | 127 << 14);
+    load_operators(band);
+    CMD(0x39, 0, 1);
+    mode(SPRITE_MODE | SOM_ZSOURCE_PRIM | SOM_Z_WRITE);
+    COMBINE(DRAWN);
+    CMD(0x2E, 0, (uint32_t)LIT << 16);
+    masking = true;
+    behind(reg, y0, y1, true);
+    sprites(y0, y1, false, true);
+    masking = false;
+}
+/* All that is drawn so far without priority gets half as bright */
+static __attribute__((noinline)) void darken(int y0, int y1) {
+    CMD(0x27, 0, 0);
+    CMD(0x3E, 0, phys(shade));
+    mode(SOM_CYCLE_1 | SOM_RGBDITHER_NONE | SOM_ALPHADITHER_NONE | SOM_COVERAGE_DEST_ZAP | SOM_ZSOURCE_PRIM | SOM_Z_COMPARE | BLEND);
+    COMBINE(RDPQ_COMBINER1((ZERO, ZERO, ZERO, ZERO), (ZERO, ZERO, ZERO, PRIM)));
+    CMD(0x3A, 0, HALF);
+    CMD(0x2E, 0, (uint32_t)EDGE << 16);
+    CMD(0x36, 320 << 14 | (y1 + 8) << 2, (y0 + 8) << 2);
+    CMD(0x27, 0, 0);
+    CMD(0x3E, 0, phys(depth));
 }
 
 #define MI(n) ((volatile uint32_t *)0xA4300000)[n]
@@ -348,6 +470,7 @@ __attribute__((noinline)) void rdp_wait(void) {
     pic.rdp = DPC(6);
 }
 
+static void show(void) { VI(1) = phys(frame[shown]); VI(12) = narrow[shown] ? 0x19A : 0x200; }
 bool picture(void) {
 #ifdef NODRAW
     return false;               /* for the profiler, which stops at this picture's width */
@@ -356,13 +479,13 @@ bool picture(void) {
     rdp_wait();
     uint32_t t = TICKS_READ();
     static uint32_t most = 2 * PORTION;
-    if (cells_left()) { md_poll(); VI(1) = phys(frame[shown]); return false; }
+    if (cells_left()) { md_poll(); show(); return false; }
     pic.cells = pic.tiles = pic.sprites = pic.rsp = 0;
     q = cells_at = looked = UncachedAddr(todo);
     planes();
     cells_start();
     uint32_t t1 = TICKS_READ();
-    if (q - cells_at > most && !pic.whole) { most *= 2; VI(1) = phys(frame[shown]); return false; }    /* more each time, so that it ends */
+    if (q - cells_at > most && !pic.whole) { most *= 2; show(); return false; }    /* more each time, so that it ends */
     most = 2 * PORTION;
     turn ^= 1;
     p = UncachedAddr(list[turn]);
@@ -375,11 +498,22 @@ bool picture(void) {
         uint16_t *o = tlut[turn][b];
         for (int i = 0; i < 64; i++) o[64 + i] = i & 15 ? c[i] : 0;
         if (REG(b)[1] & 0x40) on = true;
+        if (shades(REG(b))) {
+            uint16_t *op = operators[turn][b];
+            memcpy(op, o + 64 + 48, 32); op[14] = op[15] = 0;
+            op[31] = 1; op[46] = 0xFFFF;        /* black and white */
+        }
     }
+    data_cache_hit_writeback(operators[turn], sizeof operators[turn]);
     data_cache_hit_writeback(tlut[turn], (md_bands + 1) * sizeof tlut[turn][0]);
     int next = shown == 2 ? 0 : shown + 1;
+    narrow[next] = !(md.reg[12] & 1);
     CMD(0x3F, 2 << 19 | 319, phys(frame[next]));
     CMD(0x2D, 0, 320 << 14 | 240 << 2);
+    if (on) {
+        find_sprites();
+        for (int b = 0, from = 0; b <= md_bands; from = TO(b), b++) if (shades(REG(b))) mask(REG(b), b, from, TO(b), phys(frame[next]));
+    }
     mode(SOM_CYCLE_FILL);
     /* The backdrop, with the first and last color also above and below the picture */
     for (int b = 0, from = 0; b <= md_bands; b++) {
@@ -392,9 +526,12 @@ bool picture(void) {
         from = to;
     }
     if (on) {
-        find_sprites(); depths(phys(frame[next]));
+        depths(phys(frame[next]));
         for (int b = 0, from = 0; b <= md_bands; from = TO(b), b++) if (REG(b)[1] & 0x40)
-            for (int prio = 0; prio < 2; prio++) both(REG(b), b, from, TO(b), prio);
+            for (int prio = 0; prio < 2; prio++) {
+                both(REG(b), b, from, TO(b), prio);
+                if (!prio && shades(REG(b))) darken(from, TO(b));
+            }
     }
     CMD(0x29, 0, 0);
     pic.dwords = p - (uint64_t *)UncachedAddr(list[turn]);
@@ -407,7 +544,7 @@ bool picture(void) {
     t = TICKS_READ();
     WAIT((md_poll(), cells_left()), "the RSP, which draws the cells", SP(4), SP_PC);
     pic.wait_rsp = TICKS_READ() - t;
-    VI(1) = phys(frame[shown]);
+    show();
     MI(0) = 0x800;                      /* clear the flag */
     running = true;
     DPC(3) = 0x3C0 | 1;                 /* clear the counters, lists from the main memory */
@@ -422,7 +559,7 @@ void picture_show(void) {
     uint32_t t = pic.wait;
     rdp_wait();
     pic.wait += t;
-    VI(1) = phys(frame[shown]);
+    show();
 }
 
 uint16_t *picture_page(void) { return UncachedAddr(frame[0]); }
@@ -441,6 +578,8 @@ void picture_start(void) {
     data_cache_hit_writeback_invalidate(list, sizeof list);
     data_cache_hit_writeback_invalidate(pixels, sizeof pixels);
     data_cache_hit_writeback_invalidate(depth, sizeof depth);
+    for (int i = 64; i < 128; i++) cells_with_priority[i] = 1;
+    data_cache_hit_writeback(cells_with_priority, sizeof cells_with_priority);
     data_cache_hit_writeback_invalidate(todo, sizeof todo);
     cells_load();
     q = cells_at = UncachedAddr(todo);

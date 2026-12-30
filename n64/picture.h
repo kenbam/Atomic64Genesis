@@ -1,5 +1,4 @@
-/* Contra's picture on the console, to measure what lists and uploads cost. Not finished: no limit of sprites on a line, no columns of
-   their own height, no shadow and highlight. */
+/* Contra's picture on the console, to measure what lists and uploads cost. */
 #ifndef PICTURE_H
 #define PICTURE_H
 #include <stdint.h>
