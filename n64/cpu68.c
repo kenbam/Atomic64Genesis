@@ -54,13 +54,48 @@ static __attribute__((noinline)) void find_wait(void) {
     }
 }
 
+#ifdef JIT68
+/* Leaves out the turns of a loop that changes nothing, but for a rest that ends as if all of them had run */
+static __attribute__((noinline)) void skip_idle(void) {
+    static struct { uint32_t pc, path; int turn; } known[4];
+    static int oldest, misses;
+    extern uint32_t jit68_on;
+    if (misses > 32 && misses++ & 7) return;    /* a game that never waits like this isn't asked each time */
+    uint32_t path, pc = m64k.pc;
+    const int n = jit68_turn(&path);
+    if (!n) { misses++; return; }
+    misses = 0;
+    int k = 0;
+    while (k < 4 && (known[k].pc != pc || known[k].path != path)) k++;
+    if (k == 4) {                   /* its time is what m64k takes for one */
+        const uint32_t on = jit68_on;
+        const int64_t from = m64k.cycles;
+        jit68_on = 0;
+        for (int i = 0; i < n; i++) m64k_once(&m64k, m64k.cycles + 1);
+        jit68_on = on;
+        k = oldest++ & 3;
+        known[k].pc = pc; known[k].path = path; known[k].turn = m64k.pc == pc ? m64k.cycles - from : 0;
+    }
+    if (known[k].turn && goal > m64k.cycles) m64k.cycles += (goal - m64k.cycles - 1) / known[k].turn * known[k].turn;
+}
+#endif
+/* An interrupt that waits is taken here: the core would start only to find it and stop again */
+void m64k_exception_interrupt(m64k_t *m, int level);
+static inline void run_once(void) {
+    if (m64k.ipl > (m64k.sr >> 8 & 7) && !m64k.nmi_pending) m64k_exception_interrupt(&m64k, m64k.ipl);
+    else m64k_once(&m64k, goal);
+}
+
 void cpu68_run(uint32_t until) {
     goal = cycles(until);
     if (goal <= m64k.cycles || md_cut) return;
     inside = true;
+#ifdef JIT68
+    if (goal - m64k.cycles > 2000) skip_idle();
+#endif
     for (int64_t end = goal; m64k.cycles < end; ) {
         goal = end;
-        m64k_once(&m64k, goal);
+        run_once();
         if (!late) { if (md_cut) break; continue; }
         empty_queue();
 #ifdef JIT68
@@ -165,22 +200,26 @@ static inline __attribute__((always_inline)) uint32_t after_slot(int64_t *r, uin
 /* The 68000 asks the picture chip for its state again and again, from the same place in translated code: goes on to the first turn of the
    loop that gets another answer, or to the last one of this run. Each turn takes the same time and leaves the same registers. */
 static __attribute__((noinline)) void skip_turns(int64_t *r, uint32_t a, uint32_t at, uint32_t op) {
-    static struct { uint32_t at, live, traps; int64_t goal; uint32_t regs[16]; } last;
+    static struct { uint32_t at, live, traps; int64_t goal; uint32_t regs[16]; } lasts[2], *last = lasts;
     if ((op & 0x3A) != 0x20 || (a == 0xC00008 && op & 1) || !jit68_inside(at)) return;
-    uint32_t turn = last.live - live, *regs = m64k.dregs;
+    const bool two = at != last->at || traps68 != last->traps + 1;
+    if (two) last = &lasts[last == lasts];      /* the time before the last one, see jit68_poll */
+    uint32_t turn = last->live - live, *regs = m64k.dregs;
     _Static_assert(offsetof(m64k_t, aregs) == offsetof(m64k_t, dregs) + 32);
-    if (at == last.at && traps68 == last.traps + 1 && goal == last.goal && turn - 1 < 400) {
+    if (at == last->at && traps68 == last->traps + 1 + two && goal == last->goal && turn - 1 < 400) {
         jit68_poll p = jit68_polls(at, m64k.aregs);
-        for (int i = 0; i < 16 && p.bits; i++) if (regs[i] != last.regs[i] && (i != p.reg || (regs[i] ^ last.regs[i]) >> 16)) p.bits = 0;
+        if (p.two != two) p.bits = 0;
+        for (int i = 0; i < 16 && p.bits; i++) if (regs[i] != last->regs[i] && (i != p.reg || (regs[i] ^ last->regs[i]) >> 16)) p.bits = 0;
         if (p.bits) {
-            uint32_t now = cpu68_time(), before = clocks((uint32_t)goal - last.live);
-            int64_t turns = md_same(a, p.bits, before, now) ? (cycles(md_change(a, p.bits, now)) - (goal - live) + turn - 1) / turn : 0, most = ((int32_t)live - 1) / (int32_t)turn;
+            uint32_t now = cpu68_time(), before = clocks((uint32_t)goal - last->live);
+            /* With two questions the second one of the last turn has to be before the change as well */
+            int64_t turns = md_same(a, p.bits, before, now) ? (cycles(md_change(a, p.bits, now)) - (goal - live) + (two ? -1 : (int)turn - 1)) / (int)turn : 0, most = ((int32_t)live - 1) / (int32_t)turn;
             if (turns > most) turns = most;
             if (turns > 0) { live -= turns * turn; r[5] = (int32_t)live; }
         }
     }
-    last.at = at; last.live = live; last.traps = traps68; last.goal = goal;
-    memcpy(last.regs, regs, sizeof last.regs);
+    last->at = at; last->live = live; last->traps = traps68; last->goal = goal;
+    memcpy(last->regs, regs, sizeof last->regs);
 }
 #endif
 static __attribute__((noinline, noreturn, cold)) void lost(uint32_t a, uint32_t at) { assertf(0, "access to %08lx at %08lx", a, at); __builtin_unreachable(); }

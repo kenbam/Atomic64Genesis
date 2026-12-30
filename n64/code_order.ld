@@ -12,7 +12,6 @@
 . = ALIGN(32); */z80jit.o(.text.z80jit_make) /* at 0x80001460 */
 . = ALIGN(32); */libc.a:libc_a-memcpy.o(.text) /* at 0x80001480 */
 . = ALIGN(32); */cpu68.o(.text.cpu68_run) /* at 0x80001800 */
-. = ALIGN(32); */md.o(.text.lines_to) /* at 0x80001960 */
 . = ALIGN(32); */m64k_asm.o(.text) /* at 0x80001A60 */
 . += 64;
 . = ALIGN(32); */ring.o(.text.ring_ahead) /* at 0x80004340 */
@@ -57,7 +56,6 @@
 . = ALIGN(32); */jit68.o(.text.flags_of) /* at 0x80014660 */
 . = ALIGN(32); */sound_out.o(.text.sound_short) /* at 0x80014720 */
 . = ALIGN(32); */jit68.o(.text.jit68_wait) /* at 0x80014780 */
-. = ALIGN(32); */jit68.o(.text.jit68_polls) /* at 0x80014860 */
 . = ALIGN(32); */ring.o(.text.ring_feed) /* at 0x80014AA0 */
 . = ALIGN(32); */md.o(.text.dma_long) /* at 0x80014C60 */
 . = ALIGN(32); */jit68.o(.text.jit68_link) /* at 0x80014D80 */
@@ -65,7 +63,6 @@
 . = ALIGN(32); */jit68.o(.text.branch) /* at 0x80014EA0 */
 . = ALIGN(32); */picture.o(.text.behind) /* at 0x80015100 */
 . = ALIGN(32); */cpu68.o(.text.skip_turns) /* at 0x80015380 */
-. = ALIGN(32); */jit68.o(.text.map) /* at 0x800156C0 */
 . = ALIGN(32); */picture.o(.text.picture) /* at 0x800157C0 */
 . = ALIGN(32); */picture.o(.text.plane) /* at 0x80017400 */
 . = ALIGN(32); */z80jit.o(.text.push.isra.0) /* at 0x800178A0 */
@@ -148,7 +145,6 @@
 . = ALIGN(32); */cpu68.o(.text.ack) /* at 0x80024EE0 */
 . = ALIGN(32); */z80jit.o(.text.take.constprop.0) /* at 0x80024F00 */
 . = ALIGN(32); */jit68.o(.text.live_word) /* at 0x80024FA0 */
-. = ALIGN(32); */jit68.o(.text.polls) /* at 0x80025000 */
 . = ALIGN(32); */md.o(.text.sound_add) /* at 0x800255A0 */
 . = ALIGN(32); */cpu68.o(.text.empty_queue) /* at 0x80025640 */
 . = ALIGN(32); */ring.o(.text.inside) /* at 0x80025720 */

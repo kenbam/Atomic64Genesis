@@ -2,6 +2,7 @@
 #include <string.h>
 #include <rdk.h>
 #include "../md.h"
+#include "../save.h"
 #include "../m64k/m64k.h"
 #include "jit68.h"
 
@@ -967,11 +968,27 @@ static bool asks(const ea *e, const uint32_t *a) {
     uint32_t to = e->mode == ABSW || e->mode == ABSL ? (uint32_t)e->v : e->mode == AT_ || e->mode == D16 ? a[e->reg] + e->v : 0;
     return (to >> 16 & 0xE0) == 0xC0;
 }
+/* Twice the same question in a turn, each time with one bit looked at and a way out: Darius waits like this */
+static jit68_poll asks_twice(const ins *i, const uint32_t *aregs) {
+    jit68_poll answer = {.reg = i->dst.reg, .two = true};
+    for (int k = 0; k < 6; k += 3) {
+        const ins *q = &i[k];
+        if (q->what != MOVE68 || q->size == 4 || q->dst.mode != DN || q->dst.reg != answer.reg || !asks(&q->src, aregs) || q->src.mode != i->src.mode || q->src.reg != i->src.reg || q->src.v != i->src.v
+            || q->size != i->size || q[1].what != BTST || q[1].src.mode != IMM || q[1].dst.mode != DN || q[1].dst.reg != answer.reg || q[2].what != BCC) return (jit68_poll){0};
+        answer.bits |= 1u << (q[1].src.v & 31);
+    }
+    answer.bits &= i->size == 1 ? 0xFF : 0xFFFF;
+    return answer;
+}
 static jit68_poll polls(uint32_t pc, const uint32_t *aregs) {
     const jit68_poll no = {0};
     if (pc & 1) return no;
     ins i[12];
     uint32_t to = 1, p = pc;
+    int six = 0;
+    while (six < 6 && decode_one(&i[six], p)) p = i[six++].next;
+    if (six == 6 && i[5].what == BCC && i[5].to == pc) { const jit68_poll twice = asks_twice(i, aregs); if (twice.bits) return twice; }
+    p = pc;
     for (int n = 0; n < 12 && to == 1; n++, p = i[0].next) {
         if (!decode_one(&i[0], p) || i[0].what == DBCC || (i[0].ends && i[0].what != BRA)) return no;
         if ((i[0].what == BCC || i[0].what == BRA) && i[0].to <= p) to = i[0].to;
@@ -1006,17 +1023,18 @@ static jit68_poll polls(uint32_t pc, const uint32_t *aregs) {
     return answer;
 }
 jit68_poll jit68_polls(uint32_t at, const uint32_t *aregs) {
-    static struct { uint32_t at, clears, pc, a[8]; jit68_poll answer; } known;
-    const bool same = at == known.at && known.clears == jit68.clears;
-    if (same && !in_ram(known.pc) && !memcmp(known.a, aregs, sizeof known.a)) return known.answer;
+    static struct { uint32_t at, clears, pc, a[8]; jit68_poll answer; } both[2], *known = both;     /* two, for a loop that asks twice */
+    if (known->at != at) known = &both[known == both];
+    const bool same = at == known->at && known->clears == jit68.clears;
+    if (same && !in_ram(known->pc) && !memcmp(known->a, aregs, sizeof known->a)) return known->answer;
     if (!same) {
         const jit_block *b = 0;
         for (int i = 0; i < jit68.block_n; i++) if ((uint32_t)blocks[i].code <= at && (!b || blocks[i].code > b->code)) b = &blocks[i];
-        known.pc = b ? b->pc : 1;
+        known->pc = b ? b->pc : 1;
     }
-    known.at = at; known.clears = jit68.clears;
-    memcpy(known.a, aregs, sizeof known.a);
-    return known.answer = polls(known.pc, aregs);
+    known->at = at; known->clears = jit68.clears;
+    memcpy(known->a, aregs, sizeof known->a);
+    return known->answer = polls(known->pc, aregs);
 }
 bool jit68_inside(uint32_t a) { return a >= (uint32_t)code && a < (uint32_t)(code + sizeof code / 4); }
 void jit68_init(void) {
@@ -1026,6 +1044,129 @@ void jit68_init(void) {
     memset(operand, 0, sizeof operand);
     jit_clear(&jit68);
     jit68_on = 1;
+}
+
+/* ---- Loops that change nothing ----
+   Follows the program from where the 68000 is, with its registers and memory, until it is there again in the same state. Then every further
+   turn is the same until an interrupt comes. Only for the work RAM and the cartridge: a chip may answer differently each time. */
+enum { N_ = 8, Z_ = 4, V_ = 2, C_ = 1 };
+typedef struct { uint32_t r[16]; uint8_t flags, known; } walk;
+static uint8_t *spot(uint32_t a, int size) {
+    a &= 0xFFFFFF;
+    if ((size > 1 && a & 1) || a + size > 0x1000000) return 0;
+    if (a >= 0xFF0000) return md.ram + (a & 0xFFFF);
+    return a + size <= md.rom_size && (a < 0x200000 || !save_in_rom) ? md.rom + a : 0;
+}
+static uint32_t cut(uint32_t v, int size) { return size == 4 ? v : size == 2 ? (uint16_t)v : (uint8_t)v; }
+static int32_t extend(uint32_t v, int size) { return size == 4 ? (int32_t)v : size == 2 ? (int16_t)v : (int8_t)v; }
+static uint32_t fetched(const uint8_t *p, int size) { return size == 1 ? *p : size == 2 ? *(const uint16_t *)p : (uint32_t)((const uint16_t *)p)[0] << 16 | ((const uint16_t *)p)[1]; }
+static uint32_t to_address(walk *w, const ea *e, int size) {
+    uint32_t *a = &w->r[8 + e->reg], by = size == 1 && e->reg == 7 ? 2 : size, i = w->r[e->x >> 12];
+    if (!(e->x & 0x800)) i = (int16_t)i;
+    switch (e->mode) {
+    case AT_: return *a;
+    case PLUS: *a += by; return *a - by;
+    case MINUS: return *a -= by;
+    case D16: return *a + e->v;
+    case IDX: return *a + e->v + i;
+    case PCIDX: return e->v + i;
+    default: return e->v;
+    }
+}
+static bool read_ea(walk *w, const ea *e, int size, uint32_t *v) {
+    if (e->mode <= AN) *v = cut(w->r[e->mode * 8 + e->reg], size);
+    else if (e->mode == IMM) *v = cut(e->v, size);
+    else { const uint8_t *p = spot(to_address(w, e, size), size); if (!p) return false; *v = fetched(p, size); }
+    return true;
+}
+/* A store has to find its value there already */
+static bool same_there(uint32_t a, int size, uint32_t v) { const uint8_t *p = (a & 0xFFFFFF) >= 0xFF0000 ? spot(a, size) : 0; return p && fetched(p, size) == cut(v, size); }
+static void put_reg(uint32_t *r, int size, uint32_t v) { *r = size == 4 ? v : size == 2 ? (*r & 0xFFFF0000) | (uint16_t)v : (*r & 0xFFFFFF00) | (uint8_t)v; }
+static bool push_there(walk *w, uint32_t v) { return same_there(w->r[15] -= 4, 4, v); }
+static bool holds(const walk *w, int cc, bool *yes) {
+    static const uint8_t need[8] = {0, C_ | Z_, C_, Z_, V_, N_, N_ | V_, N_ | V_ | Z_};
+    const int f = w->flags;
+    if (need[cc >> 1] & ~w->known) return false;
+    const bool less = !(f & N_) != !(f & V_);
+    const bool set[8] = {false, f & (C_ | Z_), f & C_, f & Z_, f & V_, f & N_, less, less || f & Z_};
+    *yes = set[cc >> 1] == (cc & 1);
+    return true;
+}
+static void result(walk *w, uint32_t v, int size, int vc) {
+    w->flags = (extend(v, size) < 0 ? N_ : 0) | (cut(v, size) ? 0 : Z_) | vc;
+    w->known = N_ | Z_ | V_ | C_;
+}
+int jit68_turn(uint32_t *path) {
+    if ((m64k.sr & 0xA000) != 0x2000 || m64k.ipl > (m64k.sr >> 8 & 7)) return 0;
+    walk w = {.known = 0};
+    memcpy(w.r, m64k.dregs, sizeof w.r);
+    w.r[15] = m64k.ssp;
+    uint32_t from[16], start = m64k.pc, pc = start, sum = 0, s, d, v;
+    int mask = m64k.sr >> 8 & 7;
+    memcpy(from, w.r, sizeof from);
+    for (int n = 1; n <= 16; n++) {
+        ins i;
+        sum = sum * 31 + pc;
+        if (word(pc) == 0x46FC) {                   /* MOVE #number,SR */
+            v = word(pc + 2);
+            if ((v & 0xA000) != 0x2000 || (mask = v >> 8 & 7) < m64k.ipl) return 0;
+            w.flags = v & 15; w.known = 15;
+            pc += 4;
+        } else {
+            if (!decode_one(&i, pc)) return 0;
+            const int size = i.size;
+            bool yes;
+            pc = i.next;
+            switch (i.what) {
+            case NOP68: break;
+            case MOVE68: case CLR:
+                s = 0;
+                if (i.what == MOVE68 && !read_ea(&w, &i.src, size, &s)) return 0;
+                if (i.dst.mode == DN) put_reg(&w.r[i.dst.reg], size, s); else if (!same_there(to_address(&w, &i.dst, size), size, s)) return 0;
+                result(&w, s, size, 0);
+                break;
+            case MOVEQ: w.r[i.dst.reg] = i.src.v; result(&w, i.src.v, 4, 0); break;
+            case MOVEA: if (!read_ea(&w, &i.src, size, &s)) return 0; w.r[8 + i.dst.reg] = extend(s, size); break;
+            case ADDA: case SUBA:
+                if (!read_ea(&w, &i.src, size, &s)) return 0;
+                w.r[8 + i.dst.reg] += i.what == ADDA ? extend(s, size) : -extend(s, size);
+                break;
+            case LEA: w.r[8 + i.dst.reg] = to_address(&w, &i.src, 4); break;
+            case TST: if (!read_ea(&w, &i.dst, size, &d)) return 0; result(&w, d, size, 0); break;
+            case EXT: d = w.r[i.dst.reg]; d = extend(d, size / 2); put_reg(&w.r[i.dst.reg], size, d); result(&w, d, size, 0); break;
+            case BTST:
+                if (!read_ea(&w, &i.src, 4, &s) || !read_ea(&w, &i.dst, size, &d)) return 0;
+                w.flags = (w.flags & ~Z_) | (d >> (s & (size * 8 - 1)) & 1 ? 0 : Z_); w.known |= Z_;
+                break;
+            case CMP: case CMPA: {
+                if (!read_ea(&w, &i.src, size, &s)) return 0;
+                const int all = i.what == CMPA ? 4 : size;
+                if (!read_ea(&w, &i.dst, all, &d)) return 0;
+                if (all > size) s = extend(s, size);
+                v = cut(d - s, all);
+                result(&w, v, all, (extend((d ^ s) & (d ^ v), all) < 0 ? V_ : 0) | (d < s ? C_ : 0));
+                break;
+            }
+            case ADD: case SUB: case AND68: case OR68: case EOR:
+                if (i.dst.mode != DN || !read_ea(&w, &i.src, size, &s)) return 0;
+                d = cut(w.r[i.dst.reg], size);
+                v = cut(i.what == ADD ? d + s : i.what == SUB ? d - s : i.what == AND68 ? d & s : i.what == OR68 ? d | s : d ^ s, size);
+                put_reg(&w.r[i.dst.reg], size, v);
+                result(&w, v, size, i.what == ADD ? (extend((d ^ v) & (s ^ v), size) < 0 ? V_ : 0) | (v < d ? C_ : 0) : i.what == SUB ? (extend((d ^ s) & (d ^ v), size) < 0 ? V_ : 0) | (d < s ? C_ : 0) : 0);
+                break;
+            case BCC: if (!holds(&w, i.cc, &yes)) return 0; if (yes) pc = i.to; break;
+            case BSR: if (!push_there(&w, pc)) return 0; pc = i.to; break;
+            case BRA: pc = i.to; break;
+            case JSR: s = to_address(&w, &i.src, 4); if (!push_there(&w, pc)) return 0; pc = s; break;
+            case JMP: pc = to_address(&w, &i.src, 4); break;
+            case RTS: { const uint8_t *p = spot(w.r[15], 4); if (!p) return 0; pc = fetched(p, 4); w.r[15] += 4; break; }
+            default: return 0;
+            }
+        }
+        if (pc & 1) return 0;
+        if (pc == start && mask == (m64k.sr >> 8 & 7) && !memcmp(from, w.r, sizeof from)) { *path = sum; return n; }
+    }
+    return 0;
 }
 
 #ifdef JIT68_CHECK
