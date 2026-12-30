@@ -80,7 +80,8 @@ void cpu68_run(uint32_t until) {
     empty_queue();
     inside = false;
 #ifndef NOWAITS
-    find_wait();
+    static int runs;                /* a game with an interrupt on each line has 226 a frame */
+    if (++runs == 7) { runs = 0; find_wait(); }
 #endif
 }
 
