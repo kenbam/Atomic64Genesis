@@ -207,10 +207,12 @@ static __attribute__((noinline)) void skip_turns(int64_t *r, uint32_t a, uint32_
     uint32_t turn = last->live - live, *regs = m64k.dregs;
     _Static_assert(offsetof(m64k_t, aregs) == offsetof(m64k_t, dregs) + 32);
     if (at == last->at && traps68 == last->traps + 1 + two && goal == last->goal && turn - 1 < 400) {
-        jit68_poll p = jit68_polls(at, m64k.aregs);
-        if (p.two != two) p.bits = 0;
-        for (int i = 0; i < 16 && p.bits; i++) if (regs[i] != last->regs[i] && (i != p.reg || (regs[i] ^ last->regs[i]) >> 16)) p.bits = 0;
-        if (p.bits) {
+        /* Only the answer's register may change. Asked first, because reading the loop takes long */
+        int changed = -1, i = 15;
+        while (i >= 0 && (regs[i] == last->regs[i] || (i < 8 && changed < 0 && !((regs[i] ^ last->regs[i]) >> 16)))) { if (regs[i] != last->regs[i]) changed = i; i--; }
+        jit68_poll p = {0};
+        if (i < 0) p = jit68_polls(at, m64k.aregs);
+        if (p.bits && p.two == two && (changed < 0 || changed == p.reg)) {
             uint32_t now = cpu68_time(), before = clocks((uint32_t)goal - last->live);
             /* With two questions the second one of the last turn has to be before the change as well */
             int64_t turns = md_same(a, p.bits, before, now) ? (cycles(md_change(a, p.bits, now)) - (goal - live) + (two ? -1 : (int)turn - 1)) / (int)turn : 0, most = ((int32_t)live - 1) / (int32_t)turn;

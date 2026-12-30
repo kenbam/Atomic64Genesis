@@ -131,7 +131,6 @@
 . = ALIGN(32); */jit68.o(.text.take) /* at 0x80021A80 */
 . = ALIGN(32); */ring.o(.text.ring_steer) /* at 0x80021C40 */
 . = ALIGN(32); */picture.o(.text.sprites) /* at 0x80021E20 */
-. = ALIGN(32); */jit68.o(.text.jit68_polls) /* at 0x80022320 */
 . = ALIGN(32); */z80jit.o(.text.z80jit_changed) /* at 0x80022580 */
 . = ALIGN(32); */ring.o(.text.inside) /* at 0x80022700 */
 . = ALIGN(32); */sound_out.o(.text.sound_let_in) /* at 0x80022780 */

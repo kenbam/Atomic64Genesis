@@ -1022,11 +1022,17 @@ static jit68_poll polls(uint32_t pc, const uint32_t *aregs) {
     answer.bits &= q->size == 1 ? 0xFF : q->what == BTST ? 0xFF : 0xFFFF;
     return answer;
 }
+static inline bool same_regs(const uint32_t *a, const uint32_t *b) {
+    uint32_t d = 0;
+    for (int i = 0; i < 8; i++) d |= a[i] ^ b[i];
+    return !d;
+}
 jit68_poll jit68_polls(uint32_t at, const uint32_t *aregs) {
-    static struct { uint32_t at, clears, pc, a[8]; jit68_poll answer; } both[2], *known = both;     /* two, for a loop that asks twice */
+    static struct { uint32_t at, clears, pc, old, a[8]; jit68_poll answer; } both[2], *known = both;     /* two, for a loop that asks twice */
     if (known->at != at) known = &both[known == both];
     const bool same = at == known->at && known->clears == jit68.clears;
-    if (same && !in_ram(known->pc) && !memcmp(known->a, aregs, sizeof known->a)) return known->answer;
+    /* A game can change its loop in the RAM. An old no does no harm there, so it is asked again now and then */
+    if (same && (!in_ram(known->pc) || (!known->answer.bits && ++known->old & 63)) && same_regs(known->a, aregs)) return known->answer;
     if (!same) {
         const jit_block *b = 0;
         for (int i = 0; i < jit68.block_n; i++) if ((uint32_t)blocks[i].code <= at && (!b || blocks[i].code > b->code)) b = &blocks[i];
