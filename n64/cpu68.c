@@ -320,6 +320,8 @@ void cpu68_start(const uint32_t *w) {
         if (a == 0x200000) upper = m;
     }
     m64k_map_memory(&m64k, 0xFF0000, 0x10000, md.ram, true);
+    /* A stack that begins at 0, as in Comix Zone: what is pushed first has its address counted down from FF000000 */
+    __m64k_tlb_add((void *)0xFEFF0000, 0xFFFF, PhysicalAddr(md.ram), TLBF_OVERWRITE);
     m64k_set_hook_irqack(&m64k, ack, NULL);
     for (int i = 0; i < 8; i++) { m64k.dregs[i] = w[i]; m64k.aregs[i] = w[8 + i]; }
     m64k.pc = w[16]; m64k.sr = w[17];
