@@ -39,7 +39,12 @@ bool save_find(const uint8_t *rom, uint32_t rom_size) {
         save_in_rom = true; save_open = false;
         return true;
     }
-    if (!named) return false;
+    if (!named) {
+        /* Starflight, NHL 96 and others have a battery and don't say so */
+        if (rom_size > 0x200000) return false;
+        from = 0x200000; to = 0x207FFF; every = 1; half = false;
+        return true;
+    }
     if (h[0x1B2] == 0xE8 && to == from && !large) { wiring = SEGA; return true; }       /* always at 0x200001. Sports Talk Baseball says so in decimal */
     if (from < 0x200000 || from >= 0x400000 || to <= from || !(h[0x1B2] & 0x40)) return false;
     int kind = h[0x1B2] >> 3 & 3;        /* 0 all bytes, 1 serial memory, 2 the even ones, 3 the odd ones */
