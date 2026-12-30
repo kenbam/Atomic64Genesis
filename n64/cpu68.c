@@ -60,7 +60,7 @@ static __attribute__((noinline)) void skip_idle(void) {
     static struct { uint32_t pc, path; int turn; } known[4];
     static int oldest, misses;
     extern uint32_t jit68_on;
-    if (misses > 32 && misses++ & 7) return;    /* a game that never waits like this isn't asked each time */
+    if (misses > 32 && misses++ & (misses > 256 ? 63 : 7)) return;    /* a game that never waits like this isn't asked each time */
     uint32_t path, pc = m64k.pc;
     const int n = jit68_turn(&path);
     if (!n) { misses++; return; }
