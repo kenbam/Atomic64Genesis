@@ -483,6 +483,9 @@ uint32_t md_read(uint32_t a, int size) {
     return 0;
 }
 
+static __attribute__((noinline)) void to_save(uint32_t a, uint32_t v, int size) {
+    if (a < 0x400000 ? save_write(a, v, size) : (size > 1 || (a & 1)) && save_switch(v)) cpu68_save_window(save_open);
+}
 void md_write(uint32_t a, uint32_t v, int size) {
     uint32_t t = cpu68_time();
     if (a >= 0xC00000 && a < 0xE00000) {
@@ -493,7 +496,7 @@ void md_write(uint32_t a, uint32_t v, int size) {
         else if ((a & 0x18) == 0x10) fm_note(t, 0, v & 0xFF);
         return;
     }
-    if (a < 0x400000) { save_write(a, v, size); return; }
+    if (a < 0x400000 || (a & 0xFFFFFE) == 0xA130F0) { to_save(a, v, size); return; }
     uint8_t b = size == 2 ? v >> 8 : v;
     if (a >= 0xA00000 && a < 0xA10000) {
         if (md.zstate != 3) return;

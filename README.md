@@ -32,7 +32,9 @@ You need the toolchain of the [Reality Development Kit](https://github.com/n64br
 
 `make` alone builds the player, `n64/atomic64genesis.z64`. One file is enough for all games: a menu loads the player to the start of the cartridge's memory and the game, as it is, to 0x200000. The player finds it there and starts it like at power on. A menu can write `GSIZ` and the size of the file as a 32-bit number to 0x1FFFF0. Without it the size comes from the game's header.
 
-Saves are in the 32 KB of SRAM of the N64 cartridge. The player writes them there half a second after the game's last change, and does nothing else to the cartridge.
+Saves are in the 32 KB of SRAM of the N64 cartridge. The player writes them there half a second after the game's last change, and does nothing else to the cartridge. The menu has to turn on the SRAM. Atomic64Menu 1.4.0 does that only for games of up to 2 MB, newer versions for all.
+
+The kind of memory comes from the game's header. In games of more than 2 MB it is in front of the ROM at 0x200000 while bit 0 of the register at 0xA130F1 is set, or always if the game never uses that register. The serial chips are the X24C01 and those with two-wire addressing, up to 8 KB. How a game talks to its chip shows which one it is.
 
 With `GAME=` the build also makes `genesis.z64`, the player with that game behind it, for those without such a menu. `tools/mkrom.py` does the same without a build.
 
@@ -57,7 +59,7 @@ Start `genesis.z64` from a SummerCart64, or in an emulator. Controls: the stick 
 - Games of more than 4 MB, and bank switching.
 - Shadow and highlight, and scrolling by columns.
 - Three-button pads only, for one player. No six-button pad, mouse or light gun.
-- Saves of games of more than 2 MB, and of cartridges with serial memory that isn't wired like Sega's own, such as those of Acclaim. Four games of Acclaim don't start without it.
+- Saves of `.smd` files of more than 2 MB, with Atomic64Menu.
 - QuackShot in its later version, whose cartridge is wired differently.
 - Buck Rogers has a battery that its header doesn't name, and doesn't start. NHL 96 stops with an error.
 - Many games leave out pictures when they are busy.

@@ -63,6 +63,7 @@ int main(void) {
     md_start((const uint8_t *)start, rom, rom, size, ram, vram);
     md_mix = false;
     if (save_find(rom, size)) save_load();
+    cpu68_save_start();
     picture_new();
     pad_ask();
     uint32_t due = TICKS_READ();

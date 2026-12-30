@@ -3,6 +3,8 @@
 #include <string.h>
 #include "../md.h"
 #include "../m64k/m64k.h"
+#include "../m64k/tlb.h"
+#include "../save.h"
 #include "cpu68.h"
 #ifdef JIT68
 #include "../jit68/jit68.h"
@@ -127,7 +129,7 @@ void watch(const char *where) {
 #endif
 #ifdef JIT68
 /* Translated code adds small numbers to a mapped address, which may leave the 16 MB: the address goes on at the other end */
-static uint32_t any_read(uint32_t a) { return a < md.rom_size ? *(uint16_t *)(md.rom + (a & ~1)) : a >= 0xFF0000 ? *(uint16_t *)(md.ram + (a & 0xFFFE)) : md_read(a & ~1, 2); }
+static uint32_t any_read(uint32_t a) { return a < md.rom_size && !(save_open && save_in_rom && a >> 16 == 0x20) ? *(uint16_t *)(md.rom + (a & ~1)) : a >= 0xFF0000 ? *(uint16_t *)(md.ram + (a & 0xFFFE)) : md_read(a & ~1, 2); }
 static void around(int64_t *v, uint32_t a, uint32_t op) {
     a &= 0xFFFFFF;
     uint8_t *to = a >= 0xFF0000 ? md.ram + (a & 0xFFFF) : 0;
@@ -222,14 +224,33 @@ uint32_t trap(int64_t *r, uint32_t a, uint32_t at, uint32_t cause) {
 
 /* From 80000180: a store to the cartridge does nothing. The rest had an entry of the TLB, but no page: as without an entry */
 uint32_t trap_rom(int64_t *r, uint32_t a, uint32_t at, uint32_t cause) {
-    if ((cause >> 2 & 31) != 1) return trap(r, a, at, cause);
+    if ((cause >> 2 & 31) != 1 || (save_in_rom && (a >> 16 & 0xFF) == 0x20)) return trap(r, a, at, cause);
     rom_writes++;
     return cause >> 31 ? after_slot(r, at) : at + 4;
 }
 
+/* The save memory shares the first 64 KB at 200000 with the ROM. While it is open they have no page, and each access gets to trap(). */
+static m64k_mapping_t upper, window;
+void cpu68_save_start(void) {
+    if (!save_in_rom) return;
+    m64k_unmap_memory(&m64k, upper);
+    window = m64k_map_memory(&m64k, 0x200000, 0x20000, md.rom + 0x200000, false);
+    for (uint32_t a = 0x220000; a < 0x280000; a += 0x20000) m64k_map_memory(&m64k, a, 0x20000, md.rom + a, false);
+    if (save_open) cpu68_save_window(true);
+}
+void cpu68_save_window(bool open) {
+    C0_WRITE_INDEX(window >> 2);
+    C0_TLBR();
+    C0_WRITE_ENTRYLO0(open ? 1 : (PhysicalAddr(md.rom + 0x200000) & 0x3FFFF000) >> 6 | 3 << 3 | 1 << 1 | 1);
+    C0_TLBWI();
+}
+
 void cpu68_start(const uint32_t *w) {
     m64k_init(&m64k);
-    for (uint32_t a = 0; a < md.rom_size; a += 0x80000) m64k_map_memory(&m64k, a, 0x80000, md.rom + a, false);     /* two pages of 256 KB each */
+    for (uint32_t a = 0; a < md.rom_size; a += 0x80000) {      /* two pages of 256 KB each */
+        m64k_mapping_t m = m64k_map_memory(&m64k, a, 0x80000, md.rom + a, false);
+        if (a == 0x200000) upper = m;
+    }
     m64k_map_memory(&m64k, 0xFF0000, 0x10000, md.ram, true);
     m64k_set_hook_irqack(&m64k, ack, NULL);
     for (int i = 0; i < 8; i++) { m64k.dregs[i] = w[i]; m64k.aregs[i] = w[8 + i]; }
