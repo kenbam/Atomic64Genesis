@@ -42,7 +42,13 @@ static __attribute__((noinline)) bool waits(uint32_t p) {
     if ((op & 0x3F) == 0x38) { a = (int16_t)word(p + n); n += 2; } else if ((op & 0x3F) == 0x39) { a = dword(p + n); n += 4; }
     else if (mode == 2) a = m64k.aregs[op & 7]; else if (mode == 5) { a = m64k.aregs[op & 7] + (int16_t)word(p + n); n += 2; } else return false;
     uint32_t b = word(p + n);
-    return (a & 0xFFFFFF) >= 0xE00000 && (b >> 8) >= 0x62 && (b >> 8) <= 0x6F && (b & 0xFF ? (int8_t)b : (int16_t)word(p + n + 2)) == -(int)(n + 2);
+    if ((a & 0xFFFFFF) < 0xE00000 || (b >> 8) < 0x62 || (b >> 8) > 0x6F || (b & 0xFF ? (int8_t)b : (int16_t)word(p + n + 2)) != -(int)(n + 2)) return false;
+    /* A loop around it that also begins here, as for a row of variables: m64k would take its turns for turns of this one */
+    for (uint32_t q = p + n + 2; q < p + n + 26; q += 2) {
+        uint32_t w = word(q);
+        if ((w & 0xF0F8) == 0x50C8 ? q + 2 + (int16_t)word(q + 2) == p : w >> 12 == 6 && q + 2 + (w & 0xFF ? (int8_t)w : (int16_t)word(q + 2)) == p) return false;
+    }
+    return true;
 }
 bool jit68_wait(uint32_t p) {
     uint32_t op = word(p);
