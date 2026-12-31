@@ -198,6 +198,7 @@ static void tracecrc_slice(const m64k_t *m64k)
 }
 #endif
 
+static void pending(m64k_t *m64k);
 /* One run of the core, up to `until`, an event or an exception */
 void m64k_once(m64k_t *m64k, int64_t until)
 {
@@ -216,46 +217,49 @@ void m64k_once(m64k_t *m64k, int64_t until)
     watch("68000");
 #endif
 
-    if (__builtin_expect(m64k->pending_exc[0] != 0, 0)) {
-        switch (m64k->pending_exc[0]) {
-        #if M64K_CONFIG_ADDRERR
-        case M64K_PENDINGEXC_ADDRERR:
-            logexcf("[m64k] address error\n");
-            m64k_exception_address(m64k, m64k->pending_exc[1], m64k->pending_exc[2]);
-            break;
-        #endif
-        case M64K_PENDINGEXC_RSTO:
-            logexcf("[m64k] RSTO asserted\n");
-            break;
-        case M64K_PENDINGEXC_DIVBYZERO:
-            logexcf("[m64k] division by zero\n");
-            m64k_exception_divbyzero(m64k);
-            break;
-        case M64K_PENDINGEXC_IRQ:
-            m64k_exception_interrupt(m64k, m64k->pending_exc[1]);
-            break;
-        case M64K_PENDINGEXC_ILLEGAL:
-            logexcf("[m64k] ILLEGAL instruction %04x @ pc=%06lx\n",
-                    (unsigned)m64k->pending_exc[1], (unsigned long)(m64k->pc & 0xFFFFFF));
-            m64k_exception_group2(m64k, 4);
-            break;
-        case M64K_PENDINGEXC_CHK:
-            logexcf("[m64k] CHK trap @ pc=%06lx\n", (unsigned long)(m64k->pc & 0xFFFFFF));
-            m64k_exception_group2(m64k, 6);
-            break;
-        case M64K_PENDINGEXC_PRIVERR:
-            logexcf("[m64k] PRIVERR @ pc=%06lx\n", (unsigned long)(m64k->pc & 0xFFFFFF));
-            m64k_exception_group2(m64k, 8);
-            break;
-        default:
-            assertf(0, "Unhandled pending exception: %ld", m64k->pending_exc[0]);
-        }
-        m64k->pending_exc[0] = 0;
-    }
+    if (__builtin_expect(m64k->pending_exc[0] != 0, 0)) pending(m64k);
 
     #ifdef M64K_TRACECRC
     tracecrc_slice(m64k);
     #endif
+}
+/* The exception that ended a run */
+static __attribute__((noinline)) void pending(m64k_t *m64k)
+{
+    switch (m64k->pending_exc[0]) {
+    #if M64K_CONFIG_ADDRERR
+    case M64K_PENDINGEXC_ADDRERR:
+        logexcf("[m64k] address error\n");
+        m64k_exception_address(m64k, m64k->pending_exc[1], m64k->pending_exc[2]);
+        break;
+    #endif
+    case M64K_PENDINGEXC_RSTO:
+        logexcf("[m64k] RSTO asserted\n");
+        break;
+    case M64K_PENDINGEXC_DIVBYZERO:
+        logexcf("[m64k] division by zero\n");
+        m64k_exception_divbyzero(m64k);
+        break;
+    case M64K_PENDINGEXC_IRQ:
+        m64k_exception_interrupt(m64k, m64k->pending_exc[1]);
+        break;
+    case M64K_PENDINGEXC_ILLEGAL:
+        logexcf("[m64k] ILLEGAL instruction %04x @ pc=%06lx\n",
+                (unsigned)m64k->pending_exc[1], (unsigned long)(m64k->pc & 0xFFFFFF));
+        m64k_exception_group2(m64k, 4);
+        break;
+    case M64K_PENDINGEXC_CHK:
+        logexcf("[m64k] CHK trap @ pc=%06lx\n", (unsigned long)(m64k->pc & 0xFFFFFF));
+        m64k_exception_group2(m64k, 6);
+        break;
+    case M64K_PENDINGEXC_PRIVERR:
+        logexcf("[m64k] PRIVERR @ pc=%06lx\n", (unsigned long)(m64k->pc & 0xFFFFFF));
+        m64k_exception_group2(m64k, 8);
+        break;
+    default:
+        assertf(0, "Unhandled pending exception: %ld", m64k->pending_exc[0]);
+    }
+    m64k->pending_exc[0] = 0;
 }
 
 int64_t m64k_run(m64k_t *m64k, int64_t until)

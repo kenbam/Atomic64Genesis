@@ -135,6 +135,7 @@
 . = ALIGN(32); */md.o(.text.md_read) /* at 0x8001E920 */
 . = ALIGN(32); */jit68.o(.text.load.isra.0) /* at 0x8001EC80 */
 . = ALIGN(32); */m64k.o(.text.m64k_once) /* at 0x8001ED60 */
+. = ALIGN(32); */cpu68.o(.text.late_write) /* at 0x8001EE00 */
 . = ALIGN(32); */jit68.o(.text.jump_to) /* at 0x8001EEC0 */
 . = ALIGN(32); */jit.o(.text.jit_end) /* at 0x8001F0E0 */
 . = ALIGN(32); */jit68.o(.text.changed) /* at 0x8001F340 */
@@ -173,7 +174,6 @@
 . = ALIGN(32); */z80jit.o(.text.store_wz) /* at 0x80023EE0 */
 . = ALIGN(32); */z80jit.o(.text.get) /* at 0x80023F20 */
 . = ALIGN(32); */jit68.o(.text.at.constprop.0) /* at 0x80023FA0 */
-. = ALIGN(32); */cpu68.o(.text.late_write) /* at 0x80024340 */
 . = ALIGN(32); */jit68.o(.text.sum) /* at 0x800243C0 */
 . = ALIGN(32); */jit68.o(.text.translate) /* at 0x80024700 */
 . += 512;

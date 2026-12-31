@@ -130,6 +130,7 @@ _Static_assert(offsetof(md_t, fm_busy) == 4 && offsetof(md_t, fm_status) == 8 &&
 extern uint32_t trap_queued, trap_queue[32][4];
 static __attribute__((noinline)) void late_write(const uint32_t *q) {
     const uint32_t a = q[0] & 0xFFFFFF;
+    if (!q[3] && a & 4 && md_late_register(q[1] & 0xFFFF)) return;
     if (q[3]) { md_write(a, q[1] >> 16, 2); md_write(a + 2, q[1] & 0xFFFF, 2); } else md_write(a, q[1] & 0xFFFF, 2);
 }
 /* Applies the writes to the picture chip that fast.S noted down */

@@ -504,6 +504,14 @@ static void data(uint32_t v, uint32_t t) {
     md.reg[19] = md.reg[20] = 0;
 }
 
+/* The same for a word: a register. False: it is another word, or the picture changes from this line on */
+bool md_late_register(uint32_t v) {
+    const uint32_t r = v >> 8 & 31;
+    if (md.second || (v & 0xC000) != 0x8000 || r > 23 || (md.reg[r] != (uint8_t)v && (hints_off || 0x63882 >> r & 1))) return false;
+    md.reg[r] = v;
+    md.port_writes++;
+    return true;
+}
 /* A queued write (see fast.S) of the kinds games send for each line: a whole command, a scroll value or a color. False: it is another one */
 bool md_late(const uint32_t *q) {
     const uint32_t v = q[1];

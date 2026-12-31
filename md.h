@@ -85,6 +85,7 @@ bool md_same(uint32_t a, uint32_t bits, uint32_t t0, uint32_t t1);
 uint32_t md_change(uint32_t a, uint32_t bits, uint32_t t);
 void md_write(uint32_t a, uint32_t v, int size);
 bool md_late(const uint32_t *queued);
+bool md_late_register(uint32_t v);
 int md_irq_ack(int level);
 uint8_t md_z80_read(uint16_t a);
 extern bool md_mix;                     /* only to see the lower bound: Contra's sample loop in C */
