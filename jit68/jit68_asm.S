@@ -100,6 +100,24 @@ jit68_core:
     j     main_loop
      nop
 
+# From a block without the time for all of it, by jal with a counter behind it
+    .globl jit68_late
+jit68_late:
+    lw    t0, 0(ra)
+    slti  t1, t0, 30
+    addiu t0, t0, 1
+    bnez  t1, jit68_core
+     sw   t0, 0(ra)
+    sw    m_cycles, 112(sp)
+    sw    m_pc, 116(sp)
+    move  a0, ra
+    jal   jit68_careful
+     move a1, m_pc
+    jal   jit68_state
+     lw   m_pc, 116(sp)
+    jr    t2
+     lw   m_cycles, 112(sp)
+
 # From the start of a block in the work RAM: the program there isn't the one it was made from. t5 has its address
     .globl jit68_stale
 jit68_stale:

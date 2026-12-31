@@ -22,7 +22,7 @@ jit_t jit68;
 uint32_t jit68_ticks, jit68_longest, jit68_frame, jit68_calls;
 const uint8_t *jit68_program;
 extern uint32_t jit68_on;
-extern const char jit68_core[], jit68_look[], jit68_go[], jit68_tie[], jit68_next[], jit68_mul[], jit68_stale[], main_loop_exit[];
+extern const char jit68_core[], jit68_look[], jit68_go[], jit68_tie[], jit68_next[], jit68_mul[], jit68_stale[], jit68_late[], main_loop_exit[];
 extern uint32_t pc_diff;        /* the 68000's pc less the address m64k has for it */
 
 /* ---- The program ---- */
@@ -434,7 +434,7 @@ static uint32_t *branch(int cc) {
 
 /* ---- Leaving ---- */
 typedef struct { uint32_t *from, to; int cyc; bool stop; } way;
-static way ways[2 * MOST + 4];
+static way ways[3 * MOST + 4];
 static int way_n;
 static uint32_t from;           /* the block's own pc */
 static uint32_t *find(uint32_t pc) {
@@ -769,7 +769,8 @@ static void same_program(uint32_t start, uint32_t end) {
     mapped_pc(start); J(jit68_core); NOP();
     jit_here(yes);
 }
-static uint32_t *translate(uint32_t start) {
+/* `careful`: asks after each instruction whether there is time for the next. For the end of a run, see jit68_careful() */
+static uint32_t *translate(uint32_t start, bool careful) {
     int n = 0, room = 0;
     uint32_t pc = start;
     while (n < MOST && room < 40) {
@@ -786,7 +787,7 @@ static uint32_t *translate(uint32_t start) {
     for (int k = n - 1; k >= 0; k--) {
         ins *i = &in[k];
         if (i->chip || i->what == BCC || i->what == DBCC || i->ends) after = ALL;       /* it can be left there */
-        i->live = after;
+        i->live = careful ? ALL : after;
         after = (after & ~i->writes) | i->reads;
     }
     jit_begin(&jit68);
@@ -803,7 +804,13 @@ static uint32_t *translate(uint32_t start) {
     for (int k = 0; k < n; k++) {
         const ins *i = &in[k];
         const ea *s = &i->src;
-        need = total; now++;
+        need = careful ? 0 : total; now++;
+        if (careful && k) {
+            ADDIU(T0, A1, -cyc);
+            uint32_t *b = BLEZ(T0);
+            NOP();
+            ways[way_n++] = (way){b, i->pc, cyc, true};
+        }
         switch (i->what) {
         case BCC: {
             uint32_t *b = branch(i->cc);
@@ -871,11 +878,13 @@ stubs:
     }
     *check |= -need & 0xFFFF;
     jit_here(late);
-    mapped_pc(start); J(jit68_core); NOP();
+    mapped_pc(start);
+    if (careful || in_ram(start)) J(jit68_core), NOP(); else JAL(jit68_late), NOP(), op_(0);        /* how often */
     assertf(jit_at - top < 2048, "a block of %d words at %06lx", (int)(jit_at - top), start);
 #ifdef JIT68_CHECK
     if (in_ram(start)) for (uint32_t a = start; a < in[n - 1].next; a += 2) if (live_word(a)) { jit68_live_blocks++; break; }
 #endif
+    if (careful) { uint32_t *c = jit_end(&jit68, (jit_block){.pc = start}); more[jit68.block_n - 1] = 0; return c; }
     if (in_ram(start)) {
         int k = made_n++ % 64;
         for (int o = 0; o < 64; o++) if (made_from[o].pc == start) made_from[o].pc = 1;
@@ -918,7 +927,7 @@ static uint32_t *make(uint32_t pc) {
     if (c || jit68_wait(pc)) return c;
     uint32_t t = TICKS_READ();
     jit_room(&jit68);
-    c = translate(pc);
+    c = translate(pc, false);
     t = TICKS_READ() - t;
     jit68_ticks += t; jit68_frame += t;
     if (t > jit68_longest) jit68_longest = t;
@@ -933,6 +942,18 @@ const void *jit68_make(uint32_t m) {
     if (!c) c = jit68_core;
     jit68_places[i] = (jit68_place){m, (uint32_t *)c};
     return c;
+}
+/* The block at m often starts with too little time for all of it. From now on it goes on in a careful one then. `count` is behind the
+   call at its end, see translate() */
+const void *jit68_careful(uint32_t *count, uint32_t m) {
+    /* Not when a quarter of the memory is full: Virtua Fighter 2 would fill it all the time, and then every block is made again */
+    if (jit68_frame > JIT68_TICKS || jit68.next - jit68.code > (jit68.end - jit68.code) / 4) { *count = 0; return jit68_core; }
+    uint32_t t = TICKS_READ();
+    uint32_t *c = translate(m + pc_diff, true);
+    if (c) { count[-4] = jit_jump(c); jit_visible(count - 4, count - 3); }
+    t = TICKS_READ() - t;
+    jit68_ticks += t; jit68_frame += t;
+    return c ? c : (const uint32_t *)jit68_core;
 }
 /* The program at m, in the work RAM, isn't what its block was made from. Whoever jumps to the old block goes on in m64k */
 void jit68_changed(uint32_t m) {
