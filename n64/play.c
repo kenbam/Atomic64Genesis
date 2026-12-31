@@ -26,7 +26,7 @@ static uint8_t ram[0x10000] __attribute__((aligned(0x10000)));
 static uint8_t vram[0x10000] __attribute__((aligned(0x10000)));
 static uint32_t start[START_WORDS];
 
-/* The first controller, without interrupts: ask after one frame, look at the answer after the next */
+/* The first two controllers, without interrupts: ask after one frame, look at the answer after the next */
 #define SI ((volatile uint32_t *)0xA4800000)
 static uint32_t block[16] __attribute__((aligned(16)));
 static void si_wait(void) { WAIT(SI[6] & 3, "the controller", SI[6], 0); }
@@ -34,16 +34,16 @@ static void pad_ask(void) {
     volatile uint32_t *b = UncachedAddr(block);
     si_wait();
     for (int i = 0; i < 16; i++) b[i] = 0;
-    b[0] = 0xFF010401; b[1] = 0xFFFFFFFF; b[2] = 0xFE000000; b[15] = 1;
+    b[0] = b[2] = 0xFF010401; b[1] = b[3] = 0xFFFFFFFF; b[4] = 0xFE000000; b[15] = 1;
     SI[0] = PhysicalAddr(block); SI[4] = 0x1FC007C0;
 }
 static void pad_fetch(void) { si_wait(); SI[0] = PhysicalAddr(block); SI[1] = 0x1FC007C0; }
-static uint32_t pad_get(void) {
+static uint32_t pad_get(int port) {
     volatile uint32_t *b = UncachedAddr(block);
     si_wait();
-    return b[0] >> 8 & 0xC0 ? 0 : b[1];
+    return b[2 * port] >> 8 & 0xC0 ? 0 : b[2 * port + 1];         /* 0: there is none */
 }
-static uint32_t pad_now(void) { pad_ask(); pad_fetch(); return pad_get(); }
+static uint32_t pad_now(void) { pad_ask(); pad_fetch(); return pad_get(0); }
 enum { PANEL = 0x3010, HELD = 30 };     /* Z, Start and R, for half a second */
 /* Asked once in each frame. The game doesn't see the three buttons. true: the panel was open */
 static __attribute__((noinline)) bool asks_panel(uint32_t *pressed) {
@@ -103,12 +103,12 @@ int main(void) {
     uint32_t due = TICKS_READ();
     while (1) {
         pad_fetch();
-        uint32_t pressed = pad_get();
+        uint32_t pressed = pad_get(0);
         if (asks_panel(&pressed)) {
             due = TICKS_READ();
             continue;
         }
-        md_frame(genesis(pressed));
+        md_frame(genesis(pressed) << 8 | genesis(pad_get(1)));
         pad_ask();
         save_frame();
         /* When the console is too slow the game goes on at its speed, and up to two pictures in a row are left out */

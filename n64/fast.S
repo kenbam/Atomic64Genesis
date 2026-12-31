@@ -135,7 +135,7 @@ to_hv:
      nop
 
 # A byte to or from the data of the first two controllers. The same as pad() in md.c
-#define MD_IO 0x590C            /* offsetof(md_t, io); the pad's buttons are behind it */
+#define MD_IO 0x590C            /* offsetof(md_t, io); the buttons of both pads are behind it */
 fast_pad:
     srl   t1, k0, 5
     li    t2, 0xFFA10000 >> 5 & 0x7FFFFFF
@@ -156,13 +156,11 @@ fast_pad:
      sb   t6, 0(t0)
 1:  li    t2, 0x8000            # lb, lbu
     bne   t1, t2, trap_slow
-     andi k0, k0, 4
+     nop
     lbu   t2, 0(t0)             # data
     lbu   t1, 3(t0)             # direction
-    bnezl k0, 1f
-     li   k0, 0                 # nothing pressed on the second
-    lbu   k0, 16-1(t0)
-1:  andi  t0, t1, 0x40
+    lbu   k0, 16-1(t0)          # what is pressed
+    andi  t0, t1, 0x40
     beqz  t0, 2f
      nor  k0, k0, zero
     andi  t0, t2, 0x40

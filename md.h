@@ -41,7 +41,8 @@ typedef struct {
     uint8_t zstate;             /* 1 out of reset, 2 bus taken by the 68000 */
     uint32_t fm_at;
     int ta, ta_from, tb, tb_from, fm_mode, fm_reg;
-    uint8_t io[16], pad;
+    uint8_t io[16];
+    uint16_t pads;              /* what md_frame got */
     /* For the picture and the sound to come, and for comparing */
     uint8_t place4[0x2300];     /* what follows isn't where the 68000's registers are in the data cache */
     uint32_t free;
@@ -76,7 +77,7 @@ void cpu68_stall(uint32_t clocks);      /* from inside an access: the picture ch
 void cpu68_start(const uint32_t *w);    /* D0-7, A0-7, PC, SR, the other stack pointer, time */
 
 void md_start(const uint8_t *start, uint8_t *rom, const uint8_t *rom8, uint32_t rom_size, uint8_t *ram, uint8_t *vram);
-void md_frame(uint16_t pad);
+void md_frame(uint16_t pads);             /* the second controller, and the first above it: up down left right B C A start */
 void md_sound_check(void);
 void md_poll(void);                        /* only with SOUND: called during md_frame, 56 lines apart at most */
 uint32_t md_read(uint32_t a, int size);

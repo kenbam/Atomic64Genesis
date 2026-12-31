@@ -300,7 +300,7 @@ static void z_control(int state, uint32_t t) {
 }
 
 #ifdef N64
-_Static_assert(offsetof(md_t, io) == 0x590C && offsetof(md_t, pad) == 0x591C, "see fast.S");
+_Static_assert(offsetof(md_t, io) == 0x590C && offsetof(md_t, pads) == 0x591C, "see fast.S");
 _Static_assert((offsetof(md_t, samples) & 0x1FFF) == 0x1C24, "place4 was measured for this");
 #endif
 /* ---- Picture chip ---- */
@@ -535,7 +535,7 @@ bool md_late(const uint32_t *q) {
 /* fast.S has the same for the first two */
 static uint8_t pad(int port) {
     if (port == 2) return md.io[3] | 0x7F;
-    int d = md.io[1 + port], c = md.io[4 + port], b = port ? 0 : md.pad;    /* up down left right B C A start */
+    int d = md.io[1 + port], c = md.io[4 + port], b = ((const uint8_t *)&md.pads)[port];
     int high = c & 0x40 ? d & 0x40 : 0x40;
     int in = high ? 0x40 | (~b & 0x3F) : (~b & 3) | (~b >> 2 & 0x30);
     return (d & (c | 0x80)) | (in & ~c & 0x7F);
@@ -646,9 +646,9 @@ static __attribute__((noinline)) int hints_skip(uint32_t f, int line, int next) 
     md.hcount = next - line;
     return line;
 }
-void md_frame(uint16_t buttons) {
+void md_frame(uint16_t pads) {
     uint32_t f = md.frame_at, v = vint_at();
-    md.pad = buttons;
+    md.pads = pads;
 #ifdef Z80JIT
     z80jit_budget = 1;
 #endif

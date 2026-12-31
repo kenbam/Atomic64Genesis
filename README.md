@@ -40,7 +40,7 @@ With `GAME=` the build also makes `genesis.z64`, the player with that game behin
 
 A game can be a plain ROM (`.md`, `.bin`, `.gen`) or an `.smd` file, and at most 4 MB. For no game, a larger one or something else, the player shows a page that says so.
 
-Start `genesis.z64` from a SummerCart64, or in an emulator. Controls: the stick or D-pad, A is C, B is B, Z, L or R is A, Start is Start.
+Start `genesis.z64` from a SummerCart64, or in an emulator. Controls: the stick or D-pad, A is C, B is B, Z, L or R is A, Start is Start. The second controller is the second player.
 
 `make -C sound test` builds and runs the sound tests on a PC. They need no game and no console.
 
@@ -71,7 +71,7 @@ If the game was started from Atomic64Menu on a SummerCart64, the place goes to t
 
 - Games of more than 4 MB, and bank switching.
 - The 3D chip in the cartridge of Virtua Racing. The game runs, but without its track.
-- Three-button pads only, for one player. No six-button pad, mouse or light gun.
+- Two three-button pads. No six-button pad, mouse or light gun.
 - Saves of `.smd` files of more than 2 MB, with Atomic64Menu.
 - QuackShot in its later version, whose cartridge is wired differently.
 - Some games, such as Buck Rogers and NHL 96, have a battery that their header doesn't name. They run, but Atomic64Menu doesn't keep their saves yet.
