@@ -125,6 +125,10 @@ uint32_t ticks68, ticks80;
 #ifdef FASTTRAP
 _Static_assert(offsetof(md_t, fm_busy) == 4 && offsetof(md_t, fm_status) == 8 && offsetof(md_t, fm_quiet) == 12, "see fast.S");
 extern uint32_t trap_queued, trap_queue[32][4];
+static __attribute__((noinline)) void late_write(const uint32_t *q) {
+    const uint32_t a = q[0] & 0xFFFFFF;
+    if (q[3]) { md_write(a, q[1] >> 16, 2); md_write(a + 2, q[1] & 0xFFFF, 2); } else md_write(a, q[1] & 0xFFFF, 2);
+}
 /* Applies the writes to the picture chip that fast.S noted down */
 static void empty_queue(void) {
     uint32_t now = live, n = trap_queued / 16;
@@ -135,9 +139,8 @@ static void empty_queue(void) {
     m64k.slice_break = 0;
 #endif
     for (uint32_t i = 0; i < n; i++) {
-        uint32_t *q = trap_queue[i], a = q[0] & 0xFFFFFF;
-        live = q[2];
-        if (q[3]) { md_write(a, q[1] >> 16, 2); md_write(a + 2, q[1] & 0xFFFF, 2); } else md_write(a, q[1] & 0xFFFF, 2);
+        live = trap_queue[i][2];
+        if (!md_late(trap_queue[i])) late_write(trap_queue[i]);
     }
 #ifdef STEPS
     assertf(!m64k.slice_break, "a queued write started a DMA");

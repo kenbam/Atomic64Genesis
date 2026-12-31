@@ -301,7 +301,7 @@ static void z_control(int state, uint32_t t) {
 
 #ifdef N64
 _Static_assert(offsetof(md_t, io) == 0x590C && offsetof(md_t, pad) == 0x591C, "see fast.S");
-_Static_assert((offsetof(md_t, regs) & 0x1FFF) == 0x1C20, "place4 was measured for this");
+_Static_assert((offsetof(md_t, samples) & 0x1FFF) == 0x1C24, "place4 was measured for this");
 #endif
 /* ---- Picture chip ---- */
 static int level(void) { return md.vint && (md.reg[1] & 0x20) ? 6 : md.hint && (md.reg[0] & 0x10) ? 4 : 0; }
@@ -438,7 +438,6 @@ static void control(uint32_t w, uint32_t t) {
         if (old != (uint8_t)w && (0x63882 >> r & 1)) band_to(t);      /* display on, backdrop, scrolling, shadow, window */
         md.reg[r] = w;
         if (hints_off) hints_again(r, old ^ w, w);
-        if (r < 19 && old != (uint8_t)w) md.reg_log[md.regs++ & 1023] = line_of(t) << 16 | r << 8 | (w & 0xFF);
         if (r < 2 && ((old ^ w) & (r ? 0x20 : 0x10))) {
             /* The 68000 notices an interrupt that waited for this one instruction later. Fatal Rewind needs it */
             if (w & (r ? 0x20 : 0x10)) cpu68_irq_late(level()); else irq();
@@ -492,7 +491,7 @@ uint32_t md_change(uint32_t a, uint32_t bits, uint32_t t) {
 
 static void data(uint32_t v, uint32_t t) {
     md.second = false;
-    if ((md.code & 15) == 5) lines_to(t), md.reg_log[md.regs++ & 1023] = line_of(t) << 16 | 0x8000 | (md.addr & 0x7E) << 7;
+    if ((md.code & 15) == 5) lines_to(t);
     if ((md.code & 15) == 3 && md.cram[md.addr >> 1 & 63] != v) band_to(t);
     put(v);
     if (!md.fill) return;
@@ -503,6 +502,33 @@ static void data(uint32_t v, uint32_t t) {
     md.dma_until = t + before + dma_time(n, t + before, VIDEO);
     for (; n--; md.addr = (md.addr + md.reg[15]) & 0xFFFF) put8(md.addr ^ 1, v >> 8);
     md.reg[19] = md.reg[20] = 0;
+}
+
+/* A queued write (see fast.S) of the kinds games send for each line: a whole command, a scroll value or a color. False: it is another one */
+bool md_late(const uint32_t *q) {
+    const uint32_t v = q[1];
+    if (q[0] & 4) {
+        if (!q[3] || md.second || v >> 30 == 2) return false;
+        md.latch = (v & 3) << 14;
+        md.addr = md.latch | (v >> 16 & 0x3FFF);
+        md.code = v >> 30 | (v >> 2 & 0x3C);        /* never a DMA, those aren't queued */
+        md.port_writes += 2;
+        return true;
+    }
+    const uint32_t code = md.code & 15;
+    if ((code != 5 && code != 3) || md.fill) return false;
+    uint16_t *to = code == 5 ? md.vsram : md.cram;
+    for (int half = q[3] ? 16 : 0; half >= 0; half -= 16) {
+        const uint32_t i = md.addr >> 1 & 63, w = v >> half & 0xFFFF;
+        if (to[i] != w) {
+            if (code == 5) lines_to(cpu68_time()); else { band_to(cpu68_time()); md.color[i] = color(w); }
+            to[i] = w;
+        }
+        md.addr = (md.addr + md.reg[15]) & 0xFFFF;
+        md.port_writes++;
+    }
+    md.second = false;
+    return true;
 }
 
 /* ---- Accesses of the 68000 outside its two memories ---- */
@@ -629,7 +655,7 @@ void md_frame(uint16_t buttons) {
 #ifdef JIT68
     extern uint32_t jit68_frame; jit68_frame = 0;
 #endif
-    md.regs = md.lines_done = md_bands = band_from = 0;
+    md.lines_done = md_bands = band_from = 0;
     lists_next();
     if (md.hcount == 0) { md.hint = true; irq(); }
     md.before_vint = true;

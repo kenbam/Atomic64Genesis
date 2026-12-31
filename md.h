@@ -43,9 +43,8 @@ typedef struct {
     int ta, ta_from, tb, tb_from, fm_mode, fm_reg;
     uint8_t io[16], pad;
     /* For the picture and the sound to come, and for comparing */
-    uint32_t reg_log[1024];
-    uint8_t place4[0x1300];     /* what follows isn't where the 68000's registers are in the data cache */
-    uint32_t regs;
+    uint8_t place4[0x2300];     /* what follows isn't where the 68000's registers are in the data cache */
+    uint32_t free;
     /* What this frame's sound is made from, sorted by time, in master clocks from the start of the frame. `lost`: more than fit, ever */
     uint32_t *samples, sample_n;                /* the sixth voice's converter: time << 8 | value */
     uint32_t *notes, note_n, lost;              /* all else: time / 32 << 17 | register << 8 | value. Register 0x1FF is the PSG */
@@ -84,6 +83,7 @@ uint32_t md_read(uint32_t a, int size);
 bool md_same(uint32_t a, uint32_t bits, uint32_t t0, uint32_t t1);
 uint32_t md_change(uint32_t a, uint32_t bits, uint32_t t);
 void md_write(uint32_t a, uint32_t v, int size);
+bool md_late(const uint32_t *queued);
 int md_irq_ack(int level);
 uint8_t md_z80_read(uint16_t a);
 extern bool md_mix;                     /* only to see the lower bound: Contra's sample loop in C */
