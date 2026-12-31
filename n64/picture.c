@@ -145,26 +145,52 @@ static bool window(void) {
     for (int b = 0; b <= md_bands; b++) { const uint8_t *g = b < md_bands ? md_band[b].reg : md.reg; if (g[17] & 0x9F || g[18] & 0x9F) return true; }
     return false;
 }
+/* A game may show other maps on a part of the picture, like Gunstar Heroes below its letterbox scenes. A and B are the maps of the most lines.
+   One more takes the place of the window, in pictures without one */
+enum { THIRD_MAP = 2 };                 /* added to its address: the window has another width */
+static uint32_t map_of(const uint8_t *reg, int k) { return k ? (reg[4] & 7) << 13 : (reg[2] & 0x38) << 10; }
+static int kept_as(const uint8_t *reg, int k) {
+    const uint32_t m = map_of(reg, k);
+    return base[k] == m ? k : base[!k] == m ? !k : base[2] == (m | THIRD_MAP) ? 2 : k;
+}
+static const uint8_t *band_regs(int b) { return b < md_bands ? md_band[b].reg : md.reg; }
+static __attribute__((noinline)) void find_maps(uint32_t to[PLANES]) {
+    const bool windows = window();
+    const uint8_t *g = md.reg;
+    for (int b = 0, from = 0, most = 0; b <= md_bands; b++) {
+        const int end = b < md_bands ? md_band[b].to : 224;
+        if (band_regs(b)[1] & 0x40 && end - from > most) { most = end - from; g = band_regs(b); }
+        from = end;
+    }
+    to[0] = map_of(g, 0); to[1] = map_of(g, 1);
+    to[2] = windows ? (md.reg[3] & (md.reg[12] & 1 ? 0x3C : 0x3E)) << 10 : 1;
+    if (!windows) for (int b = 0; b <= md_bands; b++) if (band_regs(b)[1] & 0x40) for (int k = 0; k < 2; k++) {
+        const uint32_t m = map_of(band_regs(b), k);
+        if (m != to[0] && m != to[1]) { to[2] = m | THIRD_MAP; return; }
+    }
+}
 static void planes(void) {
     static const uint8_t sizes[4] = {32, 64, 64, 128};
-    uint32_t to[PLANES] = {(md.reg[2] & 0x38) << 10, (md.reg[4] & 7) << 13, (md.reg[3] & (md.reg[12] & 1 ? 0x3C : 0x3E)) << 10};
+    uint32_t to[PLANES];
+    find_maps(to);
     int wide = sizes[md.reg[16] & 3], tall = sizes[md.reg[16] >> 4 & 3];
     if (tall * wide > CELLS) tall = CELLS / wide;
     uint32_t now = md.reg[16] | (md.reg[12] & 1) << 8;
     same_tiles();
     /* The maps */
     for (int k = 0; k < PLANES; k++) {
-        if (k == 2 && !window()) {
+        if (to[k] == 1) {
             for (int c = 0; c < cells_in[k]; c++) leave(k * CELLS + c, seen[k][c] & 0x7FF);
             cells_in[k] = 0; base[k] = 1;
             continue;
         }
-        const uint16_t *map = (const uint16_t *)(md.vram + to[k]);
+        const uint16_t *map = (const uint16_t *)(md.vram + (to[k] & ~THIRD_MAP));
         if (base[k] != to[k] || shape != now) {
             for (int c = 0; c < cells_in[k]; c++) leave(k * CELLS + c, seen[k][c] & 0x7FF);
             base[k] = to[k];
-            width[k] = k == 2 ? md.reg[12] & 1 ? 64 : 32 : wide;
-            cells_in[k] = width[k] * (k == 2 ? 32 : tall);
+            const bool is_window = k == 2 && !(to[k] & THIRD_MAP);
+            width[k] = is_window ? md.reg[12] & 1 ? 64 : 32 : wide;
+            cells_in[k] = width[k] * (is_window ? 32 : tall);
             memset(high[k], 0, sizeof high[k]);
             for (int c = 0; c < cells_in[k]; c++) {
                 uint32_t e = seen[k][c] = map[c];
@@ -226,11 +252,12 @@ static uint32_t across(const uint8_t *reg, int k, int l) {
 }
 /* Every 16 pixels have a vertical scroll of their own. False: the lines differ too much for a list this long */
 static __attribute__((noinline)) bool columns(const uint8_t *reg, int k, int w, int h, int x0, int x1, int y0, int y1, bool prio) {
+    const int at = kept_as(reg, k);
     int runs = 1;
     for (int y = y0 + 1; y < y1; y++) runs += across(reg, k, y) != across(reg, k, y - 1);
     if (runs > 10) return false;
     CMD(0x28, 0, 0);
-    CMD(0x3D, 2 << 21 | 1 << 19 | (w - 1), phys(pixels[k]));
+    CMD(0x3D, 2 << 21 | 1 << 19 | (w - 1), phys(pixels[at]));
     CMD(0x35, 2 << 21 | 1 << 19 | 2 << 9, 0);
     for (int y = y0, end; y < y1; y = end) {
         uint32_t s = across(reg, k, y);
@@ -246,7 +273,7 @@ static __attribute__((noinline)) bool columns(const uint8_t *reg, int k, int w, 
                 n = end - l < 128 ? end - l : 128;
                 if (n > h - v) n = h - v;
                 bool any = !prio;
-                for (int r = v >> 3; r <= (v + n - 1) >> 3; r++) any |= high[k][r];
+                for (int r = v >> 3; r <= (v + n - 1) >> 3; r++) any |= high[at][r];
                 if (!any || FULL) continue;
                 CMD(0x26, 0, 0);
                 CMD(0x34, u << 14 | v << 2, (u + 15) << 14 | (v + n - 1) << 2);
@@ -257,13 +284,18 @@ static __attribute__((noinline)) bool columns(const uint8_t *reg, int k, int w, 
     return true;
 }
 
+/* Not in plane(), which has no room to grow in its place in the cache */
+static __attribute__((noinline)) int plane_from(const uint8_t *reg, int k, int w) {
+    const int at = k < 2 ? kept_as(reg, k) : k;
+    CMD(0x28, 0, 0);
+    CMD(0x3D, 2 << 21 | 1 << 19 | (w - 1), phys(pixels[at]));
+    CMD(0x35, 2 << 21 | 1 << 19 | (w / 8) << 9, 0 << 24 | __builtin_ctz(w) << 4);
+    return at;
+}
 /* Columns x0 to x1 and lines y0 to y1 of a plane that is `w` pixels wide and `h` high */
 static void plane(const uint8_t *reg, int k, int w, int h, int x0, int x1, int y0, int y1, bool prio) {
     if (k < 2 && reg[11] & 4 && columns(reg, k, w, h, x0, x1, y0, y1, prio)) return;
-    int lines = 2048 / w, mask = __builtin_ctz(w);
-    CMD(0x28, 0, 0);
-    CMD(0x3D, 2 << 21 | 1 << 19 | (w - 1), phys(pixels[k]));
-    CMD(0x35, 2 << 21 | 1 << 19 | (w / 8) << 9, 0 << 24 | mask << 4);
+    const int at = plane_from(reg, k, w), lines = 2048 / w;
     for (int y = y0; y < y1 && !FULL; ) {
         int v[8], s[8], n = 0;
         for (; n < lines && y + n < y1; n++) {
