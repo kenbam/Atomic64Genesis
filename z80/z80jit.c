@@ -769,10 +769,17 @@ uint32_t *z80jit_make_tied(uint32_t pc, uint32_t *from) {
     if (to && clears == z80jit.clears) jit_link(&z80jit, from, to);
     return to;
 }
-const jit_site *z80jit_site(uint32_t ra) {
+/* The search looks at a dozen lines of memory, and a game leaves at few places */
+static uint16_t last_site[64];
+static __attribute__((noinline)) const jit_site *find_site(uint32_t ra) {
     const jit_site *s = jit_site_find(&z80jit, ra);
     assertf(s, "no note for the exit at %08lx", ra);
+    last_site[ra >> 2 & 63] = s - sites;
     return s;
+}
+const jit_site *z80jit_site(uint32_t ra) {
+    const uint32_t k = last_site[ra >> 2 & 63];
+    return k < (uint32_t)z80jit.site_n && sites[k].ra == ra ? &sites[k] : find_site(ra);
 }
 /* Is this byte part of a number that a block uses, in an instruction that could read it when needed? */
 static bool is_number(uint32_t a) {
