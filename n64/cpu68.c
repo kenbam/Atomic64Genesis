@@ -34,7 +34,10 @@ void cpu68_irq_late(int level) { if (!late && level > (m64k.sr >> 8 & 7)) { late
 void cpu68_stall(uint32_t t) { m64k.cycles += (t * 9ull + 63) >> 6; m64k.slice_break = 1; }
 void cpu68_break(void) { m64k.slice_break = 1; }
 void cpu68_shift(uint32_t t) { m64k.cycles -= t / 64 * 9; }
-static int ack(void *c, int level) { return md_irq_ack(level); }
+static int ack(void *c, int level) {
+    if (m64k.stopped) { m64k.stopped = 0; m64k.pc += 4; }
+    return md_irq_ack(level);
+}
 
 /* The loops that wait for a variable in memory, see jit68_wait */
 static uint32_t waits[8];

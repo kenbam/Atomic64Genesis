@@ -18,7 +18,6 @@
 . = ALIGN(32); */jit68.o(.text.jit68_wait) /* at 0x800027A0 */
 . = ALIGN(32); */libc.a:libc_a-memcpy.o(.text) /* at 0x80002880 */
 . = ALIGN(32); */jit.o(.text.jit_site_add) /* at 0x80002C00 */
-. = ALIGN(32); */cpu68.o(.text.ack) /* at 0x80002CA0 */
 . = ALIGN(32); */z80jit.o(.text.carry) /* at 0x80002CC0 */
 . = ALIGN(32); */md.o(.text.z_in) /* at 0x80002DE0 */
 . = ALIGN(32); */jit.o(.text.jit_link) /* at 0x80002E00 */

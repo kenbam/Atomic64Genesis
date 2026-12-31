@@ -4358,22 +4358,26 @@ op_chk_trap:
     j main_loop_exit
 
 
-# STOP #<imm>: privileged. Loads the immediate word into SR (which is what sets
-# the interrupt mask the following idle/VBlank-wait loop relies on) and then
-# continues. A real 68000 halts here until an interrupt, but NeoGeo idle loops
-# are of the form "STOP #imm ; <poll a vblank flag> ; bra back", so continuing
-# (the loop busy-polls until the VBlank IRQ fires) boots correctly. Previously
-# STOP was aliased into the illegal-opcode block, which made the post-eyecatch
-# wait loop spin forever taking the illegal vector.
+# STOP #<imm>: loads SR, uses up the time of this run and stays where it is.
+# The interrupt goes past it, see ack() in cpu68.c.
 op_stop:
     check_supervisor                     # STOP is privileged
     jal flush_sr                         # sync live flags / A7 into SR before overwrite
     lhu t0, 0(m_pc)                      # immediate (new SR), sits right after the opcode
-    addi m_pc, 2                         # advance past the immediate word
+    addi m_pc, -2                        # back to the opcode
     and t0, SR_MASK
     sw_ctx t0, M64K_OFF_SR
     use_cycles 4
-    jal_and_j reload_sr, main_loop       # reload flags/stack from new SR, then continue
+    jal reload_sr                        # reload flags/stack from new SR
+    j stop_here
+    .section .text.stop_here, "ax", @progbits
+stop_here:
+    li t1, 1
+    sb t1, M64K_OFF_STOPPED(ctx)
+    blez m_cycles, 1f
+    li m_cycles, 0
+1:  j main_loop_exit
+    .previous
 
 
 op_unk:

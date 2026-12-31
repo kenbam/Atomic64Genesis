@@ -31,6 +31,7 @@ typedef struct {
     int32_t forced_remaining;
 
     uint8_t virq;
+    uint8_t stopped;    // PC is at a STOP, which the next interrupt goes past
     int (*hook_irqack)(void *ctx, int level);
     void *hook_irqack_ctx;
 } m64k_t;
