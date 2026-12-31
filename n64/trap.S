@@ -149,18 +149,38 @@ field:
      nop
 
 #ifdef FASTTRAP
-# The position of the beam, a half word, as in md_read(). It depends on nothing in the queue
+# The position of the beam, a half word or one of its bytes, as in md_read(). It depends on nothing in the queue.
+# The second time from the same place in a run it may be a loop that waits: trap() has skip_turns() for that
 #define MD_FRAME_AT 0x2724      /* offsetof(md_t, frame_at) */
     .section .text.fast_hv, "ax"
 fast_hv:
     xori  t1, t1, 8
-    xori  t2, t3, 0x9400        # lhu
-    andi  t2, t2, 0xFC00
-    or    t1, t1, t2
-    andi  t2, k0, 7
-    or    t1, t1, t2
     bnez  t1, fast_hv_no
+     andi t0, k0, 7
+    andi  t2, t3, 0xFC00
+    li    t1, 0x9400            # lhu
+    beq   t2, t1, 1f
      lui  k0, %hi(goal + 4)
+    li    t1, 0x9000            # lbu
+    bne   t2, t1, fast_hv_no
+     sltiu t1, t0, 2
+    beqz  t1, fast_hv_no
+     lw   t0, %lo(goal + 4)(k0)
+    lw    t1, %gp_rel(hv_at)(gp)
+    lw    t2, %gp_rel(hv_goal)(gp)
+    sw    k1, %gp_rel(hv_at)(gp)
+    bne   t1, k1, 2f
+     sw   t0, %gp_rel(hv_goal)(gp)
+    beq   t2, t0, fast_hv_no
+     nop
+2:  mfc0  t0, $8
+    andi  t0, t0, 1
+    b     3f
+     ori  t3, t3, 0x20
+1:  bnez  t0, fast_hv_no
+     nop
+3:  sll   t0, t0, 6
+    or    t3, t3, t0            # bit 5: a byte, bit 6: the lower one
     mflo  t1
     mfhi  t2
     sd    t1, %gp_rel(trap_lo)(gp)
@@ -212,7 +232,13 @@ fast_hv:
     ld    t0, %gp_rel(trap_lo)(gp)
     mthi  t2
     mtlo  t0
-    j     fast_give
+    andi  t0, t3, 0x40
+    bnezl t0, 1f
+     andi t1, t1, 0xFF
+    andi  t0, t3, 0x20
+    bnezl t0, 1f
+     srl  t1, t1, 8
+1:  j     fast_give
      andi t3, t3, 0x1F
 fast_hv_not:
     ld    t1, %gp_rel(trap_lo)(gp)
@@ -235,7 +261,9 @@ trap_queued:    .word 0         # bytes in the queue
 field_kept:     .word 0
 trap_lo:        .dword 0
 trap_hi:        .dword 0
-    .space 0x2000 - 0x1240 - 16
+hv_at:          .word 0         # the last byte read from there: the place, and the end of the run
+hv_goal:        .word 0
+    .space 0x2000 - 0x1240 - 24
     .section .bss
     .balign 8192
     .space 0x510
