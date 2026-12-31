@@ -17,7 +17,7 @@
     li    t2, 0xFFC0
     bne   t1, t2, fast_pad
      andi t1, k0, 0xFFF8
-    bnez  t1, trap_slow
+    bnez  t1, to_hv
      andi t3, t3, 0xFC1F
     lw    t0, %gp_rel(trap_queued)(gp)
     li    t2, 0xA40E            # sh t6
@@ -130,6 +130,10 @@ fast_status:
     b     fast_out
      move t0, t1
 
+to_hv:
+    j     fast_hv
+     nop
+
 # A byte to or from the data of the first two controllers. The same as pad() in md.c
 #define MD_IO 0x590C            /* offsetof(md_t, io); the pad's buttons are behind it */
 fast_pad:
@@ -181,6 +185,7 @@ fast_pad:
      andi t3, t3, 0x1F
     sll   t1, t1, 24
     sra   t1, t1, 24
+fast_give:                      # t1 to the register t3
 4:  sll   t3, t3, 3
     lui   t0, %hi(fast_to)
     addu  t0, t0, t3

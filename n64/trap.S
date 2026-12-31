@@ -149,6 +149,80 @@ field:
      nop
 
 #ifdef FASTTRAP
+# The position of the beam, a half word, as in md_read(). It depends on nothing in the queue
+#define MD_FRAME_AT 0x2724      /* offsetof(md_t, frame_at) */
+    .section .text.fast_hv, "ax"
+fast_hv:
+    xori  t1, t1, 8
+    xori  t2, t3, 0x9400        # lhu
+    andi  t2, t2, 0xFC00
+    or    t1, t1, t2
+    andi  t2, k0, 7
+    or    t1, t1, t2
+    bnez  t1, fast_hv_no
+     lui  k0, %hi(goal + 4)
+    mflo  t1
+    mfhi  t2
+    sd    t1, %gp_rel(trap_lo)(gp)
+    sd    t2, %gp_rel(trap_hi)(gp)
+    lw    t0, %lo(goal + 4)(k0)
+    li    t1, 0x38E38E39        # / 9
+    subu  t0, t0, a1
+    multu t0, t1
+    sll   t1, t0, 3
+    subu  t0, t1, t0
+    lui   k0, %hi(md + MD_FRAME_AT)
+    lw    k0, %lo(md + MD_FRAME_AT)(k0)
+    mfhi  t1
+    srl   t1, t1, 1
+    addu  t0, t0, t1            # now
+    subu  t0, t0, k0            # since the frame began
+    srl   t1, t0, 21
+    bnez  t1, fast_hv_not
+     nop
+    li    t1, 0x4CA67991        # / 3420, right below 1 << 21
+    multu t0, t1
+    lui   k0, %hi(traps68)
+    lw    t2, %lo(traps68)(k0)
+    addiu t2, t2, 1
+    sw    t2, %lo(traps68)(k0)
+    mfhi  t1
+    srl   t1, t1, 10            # line
+    li    t2, 3420
+    nop
+    multu t1, t2
+    addiu t1, t1, 224
+    sltiu k0, t1, 262
+    beqzl k0, 1f
+     addiu t1, t1, -262
+1:  sltiu k0, t1, 235
+    beqzl k0, 1f
+     addiu t1, t1, -6
+1:  mflo  t2
+    subu  t0, t0, t2            # in the line
+    li    t2, 4682              # / 14, right below 3420
+    nop
+    multu t0, t2
+    andi  t1, t1, 0xFF
+    sll   t1, t1, 8
+    ld    t2, %gp_rel(trap_hi)(gp)
+    mflo  t0
+    srl   t0, t0, 16
+    or    t1, t1, t0
+    ld    t0, %gp_rel(trap_lo)(gp)
+    mthi  t2
+    mtlo  t0
+    j     fast_give
+     andi t3, t3, 0x1F
+fast_hv_not:
+    ld    t1, %gp_rel(trap_lo)(gp)
+    ld    t2, %gp_rel(trap_hi)(gp)
+    mtlo  t1
+    mthi  t2
+fast_hv_no:
+    j     trap_slow
+     nop
+
     .section .sdata
     .balign 8192
     .space 0x1240           # a free place in the data cache, see place.sh
@@ -159,7 +233,9 @@ trap_t3:        .dword 0
     .globl trap_queued
 trap_queued:    .word 0         # bytes in the queue
 field_kept:     .word 0
-    .space 0x2000 - 0x1240
+trap_lo:        .dword 0
+trap_hi:        .dword 0
+    .space 0x2000 - 0x1240 - 16
     .section .bss
     .balign 8192
     .space 0x510

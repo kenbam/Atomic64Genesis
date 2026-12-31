@@ -17,7 +17,7 @@ extern const uint32_t trap_vector[4], trap_general[4];
 uint32_t traps68;
 uint32_t rom_writes;            /* stores to the cartridge, which does nothing with them */
 
-static int64_t goal;            /* cycle at which the current run ends */
+int64_t goal;            /* cycle at which the current run ends */
 static bool inside;
 static uint32_t live;
 static void empty_queue(void);
