@@ -221,5 +221,46 @@ jit68_mul:
     andi  t0, t0, 0xFF
     jr    ra
      subu m_cycles, m_cycles, t0
+
+# From a block: the end of an interrupt, op_rte of m64k in one piece. Not when the stack changes or another interrupt waits, m64k does those.
+# Its cycles are taken off already
+    .section .text.jit68_rte, "ax"
+    .globl jit68_rte
+jit68_rte:
+    lw    t3, M64K_OFF_AREGS+7*4(ctx)
+    lw    t2, M64K_OFF_SR(ctx)
+    or    t1, t3, mmap_mask
+    lhu   t0, 0(t1)
+    lbu   t6, M64K_OFF_IPL(ctx)
+    and   t7, t0, t2
+    andi  t7, t7, SR_SUPERV
+    beqz  t7, 1f
+     lbu  t9, M64K_OFF_NMI_PENDING(ctx)
+    srl   t7, t0, 8
+    andi  t7, t7, 7
+    slt   t7, t7, t6
+    or    t7, t7, t9
+    bnez  t7, 1f
+     lwl  eaptr32, 2(t1)
+    lwr   eaptr32, 5(t1)
+    addiu t3, t3, 6
+    sw    t3, M64K_OFF_AREGS+7*4(ctx)
+    andi  t0, t0, SR_MASK
+    sw    t0, M64K_OFF_SR(ctx)
+    srl   flag_x, t0, 4
+    andi  flag_x, flag_x, 1
+    sll   t1, t0, 28
+    dsll  flag_nv, t0, 62
+    xor   flag_nv, flag_nv, t1
+    andi  t1, t0, 4
+    xori  t1, t1, 4
+    dsll  flag_zc, t0, 32
+    j     jit68_go
+     or   flag_zc, flag_zc, t1
+1:  JIT68_BACK
+    addiu m_cycles, m_cycles, 20
+    j     op_rte
+     li   opcode, 0x4E73
+    .text
     .set pop
     .globl main_loop_exit, pc_diff

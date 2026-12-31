@@ -45,6 +45,7 @@
 . = ALIGN(32); */picture.o(.text.behind) /* at 0x80004AA0 */
 . = ALIGN(32); */ring.o(.text.ring_add) /* at 0x80004D20 */
 . = ALIGN(32); */trap.o(.text.fast_hv) /* at 0x80004E60 */
+. = ALIGN(32); */m64k_asm.o(.text.jit68_rte) /* at 0x80005000 */
 . += 1024;
 . = ALIGN(32); */trap.o(.text.field) /* at 0x80005380 */
 . = ALIGN(32); */fit.o(.text.moved) /* at 0x80005460 */

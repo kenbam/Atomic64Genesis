@@ -22,7 +22,7 @@ jit_t jit68;
 uint32_t jit68_ticks, jit68_longest, jit68_frame, jit68_calls;
 const uint8_t *jit68_program;
 extern uint32_t jit68_on;
-extern const char jit68_core[], jit68_look[], jit68_go[], jit68_tie[], jit68_next[], jit68_mul[], jit68_stale[], jit68_late[], main_loop_exit[];
+extern const char jit68_core[], jit68_look[], jit68_go[], jit68_tie[], jit68_next[], jit68_mul[], jit68_rte[], jit68_stale[], jit68_late[], main_loop_exit[];
 extern uint32_t pc_diff;        /* the 68000's pc less the address m64k has for it */
 
 /* ---- The program ---- */
@@ -62,8 +62,8 @@ bool jit68_wait(uint32_t p) {
 enum { DN, AN, AT_, PLUS, MINUS, D16, IDX, ABSW, ABSL, PC16, PCIDX, IMM, NONE };
 typedef struct { uint8_t mode, reg; uint16_t x; int32_t v; uint32_t live; } ea;        /* v: displacement, address or number; x: the extension word of an index;
                                                                                    live: where it is in the work RAM, if it has to be read there each time */
-enum { MOVE68, MOVEA, ADD, SUB, AND68, OR68, EOR, CMP, ADDA, SUBA, CMPA, NEG, NOT68, CLR, TST, MOVEQ, SWAP, EXT, EXG, LEA, PEA, NOP68, MUL,
-    BTST, BCHG, BCLR, BSET, ASL, ASR, LSL, LSR, ROL, ROR, TO_MEM, FROM_MEM, LINK, UNLK, BCC, DBCC, BRA, BSR, JMP, JSR, RTS };
+enum { MOVE68, MOVEA, ADD, SUB, AND68, OR68, EOR, CMP, ADDA, SUBA, CMPA, NEG, NOT68, CLR, TST, MOVEQ, SWAP, EXT, EXG, LEA, PEA, NOP68, RTE, RTS, MUL,
+    BTST, BCHG, BCLR, BSET, ASL, ASR, LSL, LSR, ROL, ROR, TO_MEM, FROM_MEM, LINK, UNLK, BCC, DBCC, BRA, BSR, JMP, JSR };
 enum { NV = 1, ZC = 2, X = 4, ALL = 7 };
 typedef struct {
     uint32_t pc, next, to;
@@ -166,8 +166,7 @@ static bool decode_one(ins *i, uint32_t pc) {
             if (i->what == LINK) i->dst.v = (int16_t)word(at), at += 2;
             break;
         }
-        if (op == 0x4E71) { i->what = NOP68; i->writes = 0; break; }
-        if (op == 0x4E75) { i->what = RTS; i->writes = 0; i->ends = true; break; }
+        if (op - 0x4E71 <= 4 && op & 1) { i->what = NOP68 + (op >> 1 & 3); i->writes = 0; i->ends = op != 0x4E71; break; }
         if (!size) return false;
         switch (op >> 8 & 15) {
         case 2: i->what = CLR; break;
@@ -857,6 +856,7 @@ static uint32_t *translate(uint32_t start, bool careful) {
             J(jit68_go); ADDIU(A1, A1, -cyc);
             goto stubs;
         }
+        case RTE: charge(20); J(jit68_rte); ADDIU(A1, A1, -cyc); goto stubs;
         default: one(i);
         }
         if (i->chip) {          /* the access may have ended the run */
@@ -1240,7 +1240,7 @@ int jit68_random(uint16_t *to, uint32_t base, int most, uint32_t (*rnd)(void)) {
         }
         for (int k = 0; k < 5; k++) to[at + k] = rnd();
         ins i;
-        if (!decode(&i, base + 2 * at) || i.what == RTS || i.what == UNLK) continue;
+        if (!decode(&i, base + 2 * at) || i.what == RTS || i.what == RTE || i.what == UNLK) continue;
         if (i.what == BCC || i.what == BRA || i.what == BSR) { if (to[at] & 1) continue; if (!(to[at] & 0xFF)) to[at + 1] &= 0x3FE; }
         if (i.what == DBCC) to[at + 1] &= 0x3FE;
         if (i.what == LINK) to[at + 1] = -(rnd() & 0x1FE);
