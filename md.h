@@ -67,6 +67,7 @@ extern uint16_t md_columns[40];    /* the vertical scroll of each column at the 
 /* The 68000, one version for each machine */
 uint32_t cpu68_time(void);              /* now, also from inside an access */
 void cpu68_run(uint32_t until);
+int cpu68_lines(uint32_t f, int line, uint32_t stop);
 void cpu68_irq(int level);              /* sets the line, 0 for none */
 void cpu68_irq_late(int level);         /* the same after one more instruction */
 void md_irq(void);                      /* sets the line again */

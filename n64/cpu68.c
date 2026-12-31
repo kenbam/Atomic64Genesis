@@ -90,6 +90,61 @@ static inline void run_once(void) {
     else m64k_once(&m64k, goal);
 }
 
+static int runs;                /* a game with an interrupt on each line has 226 a frame */
+/* A run was stopped for an interrupt that comes one instruction later */
+static __attribute__((noinline)) void take_late(void) {
+    empty_queue();
+#ifdef JIT68
+    extern uint32_t jit68_on; uint32_t on = jit68_on; jit68_on = 0;
+#endif
+    goal = m64k.cycles + 1;
+    m64k_once(&m64k, goal);
+    empty_queue();
+#ifdef JIT68
+    jit68_on = on;
+#endif
+    int level = late;
+    late = 0;
+    if (level > (m64k.sr >> 8 & 7)) m64k_set_irq(&m64k, level); else md_irq();
+}
+/* Line interrupts that come one after the other: what md_frame() does for each, cpu68_run() and the exception, in one small piece of code, as little of
+   it is still in the cache at the next one. Runs up to `stop` at most, returns the line it got to */
+int cpu68_lines(uint32_t f, int line, uint32_t stop) {
+    #define TO68(a) (0xFF000000 | (a))
+    for (;;) {
+        const int next = line + md.hcount;
+        const uint32_t until = f + (38 + next) * LINE;
+        const int64_t end = cycles(until);
+        if (next >= 224 || (int32_t)(until - stop) > 0 || md.vint || (md.hint && !(md.reg[0] & 0x10)) || end <= m64k.cycles || end - m64k.cycles > 2000) return line;
+        inside = true;
+        do {
+            const uint32_t sr = m64k.sr;
+            if (m64k.ipl > (sr >> 8 & 7)) {         /* as m64k_exception_interrupt() and ack() for level 4 */
+                if (m64k.stopped) { m64k.stopped = 0; m64k.pc += 4; }
+                md.hint = false;
+                m64k.ipl = 0;
+                m64k.sr = (sr & ~0xC700) | 0x2400;
+                *(u_uint32_t *)TO68(m64k.ssp - 4) = m64k.pc;
+                *(uint16_t *)TO68(m64k.ssp -= 6) = sr;
+                uint32_t to = *(u_uint32_t *)TO68(m64k.vbr + 28 * 4);
+                m64k.pc = to ? to : *(u_uint32_t *)TO68(m64k.vbr + 15 * 4);
+                m64k.cycles += 44;
+                continue;
+            }
+            goal = end;
+            m64k_once(&m64k, end);
+            if (late) take_late();
+        } while (m64k.cycles < end);
+        empty_queue();
+        inside = false;
+        if (++runs == 7) { runs = 0; find_wait(); }
+        line = next + 1;
+        md.hcount = md.reg[10];
+        md.hint = true;
+        m64k.ipl = md.reg[0] & 0x10 ? 4 : 0;
+    }
+}
+
 void cpu68_run(uint32_t until) {
     goal = cycles(until);
     if (goal <= m64k.cycles || md_cut) return;
@@ -101,25 +156,12 @@ void cpu68_run(uint32_t until) {
         goal = end;
         run_once();
         if (!late) { if (md_cut) break; continue; }
-        empty_queue();
-#ifdef JIT68
-        extern uint32_t jit68_on; uint32_t on = jit68_on; jit68_on = 0;
-#endif
-        goal = m64k.cycles + 1;
-        m64k_once(&m64k, goal);
-        empty_queue();
-#ifdef JIT68
-        jit68_on = on;
-#endif
-        int level = late;
-        late = 0;
-        if (level > (m64k.sr >> 8 & 7)) m64k_set_irq(&m64k, level); else md_irq();
+        take_late();
         if (md_cut) break;
     }
     empty_queue();
     inside = false;
 #ifndef NOWAITS
-    static int runs;                /* a game with an interrupt on each line has 226 a frame */
     if (++runs == 7) { runs = 0; find_wait(); }
 #endif
 }

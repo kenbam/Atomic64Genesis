@@ -504,7 +504,7 @@ static void data(uint32_t v, uint32_t t) {
     md.reg[19] = md.reg[20] = 0;
 }
 
-/* The same for a word: a register. False: it is another word, or the picture changes from this line on */
+/* A queued word that sets a register. False: it is another one, or the picture changes from this line on */
 bool md_late_register(uint32_t v) {
     const uint32_t r = v >> 8 & 31;
     if (md.second || (v & 0xC000) != 0x8000 || r > 23 || (md.reg[r] != (uint8_t)v && (hints_off || 0x63882 >> r & 1))) return false;
@@ -619,7 +619,7 @@ void md_write(uint32_t a, uint32_t v, int size) {
 #define CLOCK_BACK (20160u * 53000)
 #endif
 _Static_assert(CLOCK_BACK % 20160 == 0, "see above");
-static void clock_back(void) {
+static __attribute__((noinline)) void clock_back(void) {
     uint32_t *past[3] = {&md.dma_until, &md.bus_until, &md.fm_busy};
     for (int i = 0; i < 3; i++) if ((int32_t)(*past[i] - md.frame_at) < -(int32_t)FRAME) *past[i] = md.frame_at - FRAME;
     fm_advance(md.frame_at - FRAME);
@@ -634,9 +634,9 @@ static void clock_back(void) {
 }
 
 /* With sound the RSP and the audio output want something every few milliseconds */
+static uint32_t last;           /* the last time it got something */
 static void run68(uint32_t until) {
 #ifdef SOUND
-    static uint32_t last;
     if ((int32_t)(last - md.frame_at) < 0 || last - md.frame_at > FRAME) last = md.frame_at;
     while ((int32_t)(until - last) > (int32_t)(56 * LINE)) { last += 56 * LINE; cpu68_run(last); md_poll(); }
 #endif
@@ -687,6 +687,9 @@ void md_frame(uint16_t pads) {
         md.hint = true;
         irq();
         line = next + 1;
+#ifdef N64
+        if (md.hcount < 4) line = cpu68_lines(f, line, last + 56 * LINE);
+#endif
     }
     run68(f + FRAME);
     z_run(f + FRAME);
