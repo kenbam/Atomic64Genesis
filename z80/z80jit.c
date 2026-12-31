@@ -31,7 +31,8 @@ extern void z80jit_go(void), z80jit_interp(void), z80jit_tie(void), z80jit_wait(
 uint8_t z80jit_kinds[Z80JIT_SIZE];
 jit_t z80jit;
 static uint32_t *table[Z80JIT_SIZE];
-static uint8_t live[Z80JIT_SIZE], hits[Z80JIT_SIZE], cold[Z80JIT_SIZE];
+static uint8_t live[Z80JIT_SIZE], hits[Z80JIT_SIZE], cold_place[2 * Z80JIT_SIZE] __attribute__((aligned(0x2000)));
+static uint8_t *const cold = cold_place + 0x1A80;     /* where the data cache had room in twelve games */
 static uint32_t stores;         /* a bit for each page this block stores to without asking whether there is code */
 static uint32_t code[0x30000 / 4] __attribute__((aligned(0x4000)));
 static jit_site sites[4096];
@@ -816,7 +817,7 @@ void z80jit_init(z80 *z, uint8_t *memory, uintptr_t *w) {
     assertf(ram_at > -0x8000 && ram_at + 0x2000 < 0x8000, "the memory is too far from the registers");
     z80jit = (jit_t){.table = table, .kind = z80jit_kinds, .live = live, .hits = hits, .code = code, .end = code + sizeof code / 4, .sites = sites,
         .site_max = sizeof sites / sizeof *sites, .blocks = blocks, .block_max = sizeof blocks / sizeof *blocks, .gone = z80jit_go, .size = Z80JIT_SIZE};
-    memset(live, 0, sizeof live); memset(hits, 0, sizeof hits); memset(cold, COLD_RUNS, sizeof cold);
+    memset(live, 0, sizeof live); memset(hits, 0, sizeof hits); memset(cold, COLD_RUNS, Z80JIT_SIZE);
     memset(table, 0, sizeof table); memset(z80jit_kinds, 0, Z80JIT_SIZE);
     jit_clear(&z80jit);
     z80jit_table = table; z80jit_kind = z80jit_kinds; z80jit_cold = cold;

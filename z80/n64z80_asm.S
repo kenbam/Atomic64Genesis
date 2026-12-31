@@ -3838,6 +3838,9 @@ EDOP \op
 #endif
 .endm
     .section .sdata
+# Where the data cache had room in twelve games, over the registers of the 68000: the two never run at once
+    .balign 8192
+    .space 0x1300
     .subsection 0
 #ifdef N64Z80_DCACHE_ALIGN
     .balign 8192

@@ -46,7 +46,7 @@
 
      .section .sdata
 #ifndef M64K_SDATA_SETOFS
-#define M64K_SDATA_SETOFS 0x8C0
+#define M64K_SDATA_SETOFS 0x1340    /* set 308, not 140 as below: fewest misses in twelve games with the translators */
 #endif
 # Pin this object's .sdata (context + dispatch tables, per-instruction hot)
 # to fixed dcache sets: 8KB-aligned, then offset to set 140. Otherwise it
