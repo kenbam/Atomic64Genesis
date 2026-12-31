@@ -307,7 +307,7 @@ static void plane(const uint8_t *reg, int k, int w, int h, int x0, int x1, int y
             }
             if (n && v[n] != v[0] + n) break;
         }
-        if (!prio || high[k][v[0] >> 3] || high[k][v[n - 1] >> 3]) {
+        if (!prio || high[at][v[0] >> 3] || high[at][v[n - 1] >> 3]) {
             CMD(0x26, 0, 0);
             CMD(0x34, v[0] << 2, (w - 1) << 14 | (v[0] + n - 1) << 2);
             for (int i = 0, j; i < n; i = j) {
@@ -531,7 +531,37 @@ __attribute__((noinline)) void rdp_wait(void) {
     pic.rdp = DPC(6);
 }
 
-static void show(void) { VI(1) = phys(frame[shown]); VI(12) = narrow[shown] ? 0x19A : 0x200; }
+/* The screen takes a new address at once, also in the middle of a picture. So trap.S changes it, in the gap between two fields, once the RDP is done */
+enum { FIRST_LINE = 0x25, LAST_LINE = 0x1FF };          /* in half lines, as in VI(10). trap.S knows them too */
+volatile struct { uint32_t at, scale; } field_next, field_drawn;    /* the picture for the next gap, and the one the RDP draws, which comes after it. 0: none */
+volatile uint32_t field_on;                                         /* on the screen */
+uint32_t picture_unseen;
+static uint32_t scale_of(int n) { return narrow[n] ? 0x19A : 0x200; }
+/* For the next picture, while the RDP is still */
+static __attribute__((noinline)) int free_one(void) {
+    disable_interrupts();
+    if (field_drawn.at) {
+        if (field_next.at) picture_unseen++;            /* the third in one field */
+        field_next.scale = field_drawn.scale; field_next.at = field_drawn.at;
+        field_drawn.at = 0;
+    }
+    int n = 0;
+    while (phys(frame[n]) == field_on || phys(frame[n]) == field_next.at) n++;
+    enable_interrupts();
+    return n;
+}
+/* How far the screen is past the start of the gap between two fields, in ticks. Below 0: it is still to come */
+int32_t picture_phase(void) {
+    const int32_t all = (VI(6) & 0x3FF) + 1;
+    int32_t past = (int32_t)(VI(4) & 0x3FF) - (LAST_LINE + 3);
+    if (past < -all / 2) past += all;
+    return past * (FIELD / all);
+}
+/* Waits until the last picture is on the screen, and the one before isn't any more */
+void picture_settle(void) {
+    rdp_wait();
+    WAIT(field_next.at || field_drawn.at, "the screen", VI(4), field_next.at);
+}
 bool picture(void) {
 #ifdef NODRAW
     return false;               /* for the profiler, which stops at this picture's width */
@@ -540,13 +570,13 @@ bool picture(void) {
     rdp_wait();
     uint32_t t = TICKS_READ();
     static uint32_t most = 2 * PORTION;
-    if (cells_left()) { md_poll(); show(); return false; }
+    if (cells_left()) { md_poll(); return false; }
     pic.cells = pic.tiles = pic.sprites = pic.rsp = 0;
     q = cells_at = looked = UncachedAddr(todo);
     planes();
     cells_start();
     uint32_t t1 = TICKS_READ();
-    if (q - cells_at > most && !pic.whole) { most *= 2; show(); return false; }    /* more each time, so that it ends */
+    if (q - cells_at > most && !pic.whole) { most *= 2; return false; }    /* more each time, so that it ends */
     most = 2 * PORTION;
     turn ^= 1;
     p = UncachedAddr(list);
@@ -567,7 +597,7 @@ bool picture(void) {
     }
     data_cache_hit_writeback(operators[turn], sizeof operators[turn]);
     data_cache_hit_writeback(tlut[turn], (md_bands + 1) * sizeof tlut[turn][0]);
-    int next = shown == 2 ? 0 : shown + 1;
+    int next = free_one();
     narrow[next] = !(md.reg[12] & 1);
     CMD(0x3F, 2 << 19 | 319, phys(frame[next]));
     CMD(0x2D, 0, 320 << 14 | 240 << 2);
@@ -605,8 +635,8 @@ bool picture(void) {
     t = TICKS_READ();
     WAIT((md_poll(), cells_left()), "the RSP, which draws the cells", SP(4), SP_PC);
     pic.wait_rsp = TICKS_READ() - t;
-    show();
     MI(0) = 0x800;                      /* clear the flag */
+    field_drawn.scale = scale_of(next); field_drawn.at = phys(frame[next]);
     running = true;
     DPC(3) = 0x3C0 | 1;                 /* clear the counters, lists from the main memory */
     DPC(0) = phys(list);
@@ -620,7 +650,6 @@ void picture_show(void) {
     uint32_t t = pic.wait;
     rdp_wait();
     pic.wait += t;
-    show();
 }
 
 bool picture_narrow(void) { return narrow[shown]; }
@@ -630,9 +659,8 @@ void picture_turn(int n) {
     shown = (shown + n) % 3;
     data_cache_hit_writeback_invalidate(frame[shown], sizeof frame[0]);
     narrow[shown] = false;
-    show();
-    WAIT(VI(4) < 100, "the screen", VI(4), 0);         /* until the next field begins with it */
-    WAIT(VI(4) >= 100, "the screen", VI(4), 0);
+    field_next.scale = scale_of(shown); field_next.at = phys(frame[shown]);
+    picture_settle();
 }
 uint16_t *picture_page(void) { return UncachedAddr(frame[0]); }
 
@@ -658,10 +686,19 @@ void picture_start(void) {
     q = cells_at = UncachedAddr(todo);
     memset(UncachedAddr(frame), 0, sizeof frame);
     /* 320 by 240 for NTSC, 59.83 pictures a second, without the RDK's display, which needs interrupts */
-    static const uint32_t setup[14] = {0x3202, 0, 320, 2, 0, 0x3E52239, 525, 0xC15, 0xC150C15, 0x6C02EC, 0x2501FF, 0xE0204, 0x200, 0x400};
+    static const uint32_t setup[14] = {0x3202, 0, 320, 0x200, 0, 0x3E52239, 525, 0xC15, 0xC150C15, 0x6C02EC, 0x2501FF, 0xE0204, 0x200, 0x400};
 #ifndef NODRAW
     for (int i = 0; i < 14; i++) VI(i) = i == 1 ? phys(frame[0]) : setup[i];
 #endif
+}
+
+void picture_interrupt(void) {
+    field_on = phys(frame[0]);
+    MI(3) = 0x555;                      /* none but the screen's */
+    MI(3) = 0x080;
+    VI(4) = 0;
+    C0_WRITE_STATUS((C0_STATUS() & ~0xFF00) | 0x400);
+    enable_interrupts();
 }
 
 #ifdef TEST

@@ -86,6 +86,7 @@ int main(void) {
     if (save_find(rom, size)) save_load();
     cpu68_save_start();
     picture_new();
+    picture_interrupt();
     pad_ask();
     uint32_t due = TICKS_READ();
     while (1) {
@@ -119,7 +120,7 @@ int main(void) {
         /* Where the processors are, once a second */
         if (md.frame % 60 == 0) {
             uint32_t pc, sr; pc = m64k.pc; sr = m64k.sr;
-            debugf("%lu: %d pictures left out, %ld us late, 68000 at %06lx sr %04lx, Z80 at %04x state %d halted %d, vdp %02x %02x, hint %d vint %d, dma until %ld, bus until %ld, code %lx, second %d\n", md.frame, left_out, (int32_t)(TICKS_READ() - due) / 47, pc, sr, md.z.pc, md.zstate, md.z.halted, md.reg[0], md.reg[1], md.hint, md.vint,
+            debugf("%lu: %d pictures left out, %lu unseen, phase %ld, %ld us late, 68000 at %06lx sr %04lx, Z80 at %04x state %d halted %d, vdp %02x %02x, hint %d vint %d, dma until %ld, bus until %ld, code %lx, second %d\n", md.frame, left_out, picture_unseen, picture_phase() / 47, (int32_t)(TICKS_READ() - due) / 47, pc, sr, md.z.pc, md.zstate, md.z.halted, md.reg[0], md.reg[1], md.hint, md.vint,
                 (int32_t)(md.dma_until - md.frame_at), (int32_t)(md.bus_until - md.frame_at), md.code, md.second);
         }
 #endif
@@ -127,6 +128,7 @@ int main(void) {
         if ((int32_t)(TICKS_READ() - due) > 4 * FIELD) due = TICKS_READ();     /* too far behind to catch up */
         const bool on_time = (int32_t)(TICKS_READ() - due) < 0;
         while ((int32_t)(TICKS_READ() - due) < 0) md_poll();
+        if (on_time) due -= picture_phase() / 16;       /* the frames end in the gap between two fields of the screen */
 #ifdef SOUND
         if (on_time) ring_steer();
 #endif

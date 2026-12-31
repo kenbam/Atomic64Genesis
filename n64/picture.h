@@ -21,6 +21,7 @@ typedef struct {
 } picture_t;
 extern picture_t pic;
 void picture_start(void);       /* takes over the screen; interrupts have to be off */
+void picture_interrupt(void);   /* from now on finished pictures go on the screen by themselves. After cpu68_start() */
 void picture_new(void);         /* everything in the video memory is new */
 bool picture(void);             /* builds and starts the picture of the frame that just ended. false: so many cells are new that they are
                                    drawn during the next frames, and the last picture stays */
@@ -33,4 +34,8 @@ bool picture_narrow(void);      /* only the first 256 of each line are shown, as
 uint16_t *picture_spare(int n);
 uint16_t *picture_fourth(void);     /* one more, never on the screen. The next picture overwrites it */
 void picture_turn(int n);
+void picture_settle(void);      /* waits until the last picture is on the screen */
+/* The rhythm of the screen, for the main loop */
+int32_t picture_phase(void);    /* ticks since the gap between two fields began. Below 0: until it begins */
+extern uint32_t picture_unseen; /* pictures that a newer one replaced before the gap came */
 #endif

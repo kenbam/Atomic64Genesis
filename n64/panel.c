@@ -153,7 +153,7 @@ static void draw(const uint16_t *dim, const uint16_t *glazed, bool whole, bool s
 }
 
 void panel(uint32_t (*buttons)(void), uint32_t now) {
-    picture_show();
+    picture_settle();
     /* The page on the screen, one that is only the dark picture, and one to draw into. The first and the last change places */
     uint16_t *dim = picture_spare(2);
     take(dim);
