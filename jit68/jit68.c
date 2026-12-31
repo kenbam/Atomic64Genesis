@@ -946,8 +946,8 @@ const void *jit68_make(uint32_t m) {
 /* The block at m often starts with too little time for all of it. From now on it goes on in a careful one then. `count` is behind the
    call at its end, see translate() */
 const void *jit68_careful(uint32_t *count, uint32_t m) {
-    /* Not when a quarter of the memory is full: Virtua Fighter 2 would fill it all the time, and then every block is made again */
-    if (jit68_frame > JIT68_TICKS || jit68.next - jit68.code > (jit68.end - jit68.code) / 4) { *count = 0; return jit68_core; }
+    /* Not after the first 128 KB: with more, OutRunners and Virtua Fighter 2 get slower */
+    if (jit68_frame > JIT68_TICKS || jit68.next - jit68.code > 32 * 1024) { *count = 0; return jit68_core; }
     uint32_t t = TICKS_READ();
     uint32_t *c = translate(m + pc_diff, true);
     if (c) { count[-4] = jit_jump(c); jit_visible(count - 4, count - 3); }
@@ -1063,15 +1063,21 @@ jit68_poll jit68_polls(uint32_t at, const uint32_t *aregs) {
     memcpy(known->a, aregs, sizeof known->a);
     return known->answer = polls(known->pc, aregs);
 }
-bool jit68_inside(uint32_t a) { return a >= (uint32_t)code && a < (uint32_t)(code + sizeof code / 4); }
-static uint32_t lent;
+static uint32_t *room = code, *room_end = code + sizeof code / 4;
+bool jit68_inside(uint32_t a) { return a >= (uint32_t)room && a < (uint32_t)room_end; }
 uint8_t *jit68_lend(uint32_t bytes) {
-    lent = bytes;
+    room_end = code + (sizeof code - bytes) / 4;
     jit68_init();
-    return (uint8_t *)code + sizeof code - lent;
+    return (uint8_t *)room_end;
+}
+void jit68_more(uint8_t *from, uint8_t *to) {
+    uint32_t *a = (uint32_t *)(((uint32_t)from + 0x3FFF) & ~0x3FFF);     /* aligned like `code` */
+    if ((uint8_t *)a + sizeof code >= to) return;
+    room = a; room_end = (uint32_t *)to;
+    jit68_init();
 }
 void jit68_init(void) {
-    jit68 = (jit_t){.code = code, .end = code + (sizeof code - lent) / 4, .site_max = 1000, .blocks = blocks, .block_max = BLOCKS, .cleared = cleared};
+    jit68 = (jit_t){.code = room, .end = room_end, .site_max = 1000, .blocks = blocks, .block_max = BLOCKS, .cleared = cleared};
     memset(jit68_cold, COLD68, sizeof jit68_cold);
     memset(changes, 0, sizeof changes);
     memset(operand, 0, sizeof operand);

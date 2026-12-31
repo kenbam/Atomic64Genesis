@@ -25,6 +25,7 @@ static void all(state_part part) {
 }
 void keep_start(uint8_t *after, uint32_t room) {
     place = room >= ROOM ? after : jit68_lend(ROOM);
+    if (room >= ROOM) jit68_more(after + ROOM, after + room);
     layout = LAYOUT;
     all(measure);
     uint32_t age;
