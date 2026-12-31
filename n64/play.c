@@ -29,6 +29,7 @@ static uint32_t start[START_WORDS];
 /* The first two controllers, without interrupts: ask after one frame, look at the answer after the next */
 #define SI ((volatile uint32_t *)0xA4800000)
 static uint32_t block[16] __attribute__((aligned(16)));
+static bool fetching;
 static void si_wait(void) { WAIT(SI[6] & 3, "the controller", SI[6], 0); }
 static void pad_ask(void) {
     volatile uint32_t *b = UncachedAddr(block);
@@ -36,8 +37,16 @@ static void pad_ask(void) {
     for (int i = 0; i < 16; i++) b[i] = 0;
     b[0] = b[2] = 0xFF010401; b[1] = b[3] = 0xFFFFFFFF; b[4] = 0xFE000000; b[15] = 1;
     SI[0] = PhysicalAddr(block); SI[4] = 0x1FC007C0;
+    fetching = false;
 }
-static void pad_fetch(void) { si_wait(); SI[0] = PhysicalAddr(block); SI[1] = 0x1FC007C0; }
+static void pad_fetch(void) {
+    if (fetching) return;
+    si_wait();
+    SI[0] = PhysicalAddr(block); SI[1] = 0x1FC007C0;
+    fetching = true;
+}
+/* The answer takes a millisecond. When there will be no time to wait for it, it comes while the picture is made */
+static __attribute__((noinline)) void pad_early(uint32_t due) { if ((int32_t)(TICKS_READ() - due) > FIELD / 2) pad_fetch(); }
 static uint32_t pad_get(int port) {
     volatile uint32_t *b = UncachedAddr(block);
     si_wait();
@@ -112,6 +121,7 @@ int main(void) {
         pad_ask();
         save_frame();
         /* When the console is too slow the game goes on at its speed, and up to two pictures in a row are left out */
+        pad_early(due);
         static int skipped, left_out;
         bool late = (int32_t)(TICKS_READ() - due) > FIELD;
 #ifdef SOUND
