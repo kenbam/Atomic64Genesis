@@ -41,9 +41,9 @@ bool save_find(const uint8_t *rom, uint32_t rom_size) {
         return true;
     }
     if (!named) {
-        /* Starflight, NHL 96 and others have a battery and don't say so */
+        /* Starflight, NHL 96 and others have a battery and don't say so. The memory is at the odd addresses, and Madden NFL 98 uses all 32 KB */
         if (rom_size > 0x200000) return false;
-        from = 0x200000; to = 0x207FFF; every = 1; half = false;
+        from = 0x200000; to = 0x20FFFF; every = 2; half = 1;
         return true;
     }
     if (h[0x1B2] == 0xE8 && to == from && !large) { wiring = SEGA; return true; }       /* always at 0x200001. Sports Talk Baseball says so in decimal */

@@ -74,7 +74,7 @@ If the game was started from Atomic64Menu on a SummerCart64, the place goes to t
 - Two three-button pads. No six-button pad, mouse or light gun.
 - Saves of `.smd` files of more than 2 MB, with Atomic64Menu.
 - QuackShot in its later version, whose cartridge is wired differently.
-- Some games, such as Buck Rogers and NHL 96, have a battery that their header doesn't name. They run, but Atomic64Menu doesn't keep their saves yet.
+- Some games, such as Buck Rogers and NHL 96, have a battery that their header doesn't name. Atomic64Menu knows ten of them, and keeps their saves in versions after 1.4.0.
 - Busy games leave out pictures. In the N64 emulator 5 of the 533 left out more than 30 percent: OutRunners, OutRun, Virtua Racing, Virtua Fighter 2 and Lotus Turbo Challenge.
 - Some YM2612 features no tested game uses: the envelope shapes of registers 90 to 9E, the test registers, and timer A pressing keys of voice 3.
 - The longest run with sound on a console was 116 seconds.
