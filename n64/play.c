@@ -12,6 +12,7 @@ extern m64k_t m64k;
 #include "picture.h"
 #include "../save.h"
 #include "save_cart.h"
+#include "card.h"
 #include "keep.h"
 #include "panel.h"
 #ifdef SOUND
@@ -57,6 +58,15 @@ static __attribute__((noinline)) bool asks_panel(uint32_t *pressed) {
     pad_ask();
     return true;
 }
+/* The menu's "Continue" */
+static __attribute__((noinline)) void go_there(void) {
+    if (!card_wanted()) return;
+    if (kept) { go_back(); return; }
+    game_tell("Your place can't be used", (const char *const[]){"It is damaged, of another version of", "this emulator, or of another version", "of this game.", "", "A: Start from the beginning", 0});
+    while (!(pad_now() >> 16 & 0x8000)) wait_ms(16);
+    while (pad_now() >> 16 & 0x8000) wait_ms(16);
+    pad_ask();
+}
 static uint8_t genesis(uint32_t w) {
     int x = (int8_t)(w >> 8), y = (int8_t)w, k = w >> 16;
     return ((k & 0x0800) || y > 40 ? 1 : 0) | ((k & 0x0400) || y < -40 ? 2 : 0) | ((k & 0x0200) || x < -40 ? 4 : 0) | ((k & 0x0100) || x > 40 ? 8 : 0)
@@ -71,6 +81,7 @@ int main(void) {
     debug_init_isviewer();
 #endif
     uint32_t size = game_load(rom, start);
+    card_open(rom, size);
     picture_start();
 #ifdef SOUND
     sound_begin();
@@ -88,6 +99,7 @@ int main(void) {
     picture_new();
     picture_interrupt();
     pad_ask();
+    go_there();
     uint32_t due = TICKS_READ();
     while (1) {
         pad_fetch();

@@ -61,8 +61,11 @@ Hold Z, R and Start for half a second. The game stops, and a panel opens over it
 - **Save here** keeps this moment. There is one place, so it replaces the one before.
 - **Go back** goes to the kept place. The small picture shows where that is.
 - **Continue**, or B, closes the panel.
+- **Exit** goes to the menu, once a save of the game is on the SD card. Only on a SummerCart64.
 
-The place is in the memory of the N64 and is gone when the console is off or the menu is back. The game's own saves are apart from it: going back doesn't change them.
+If the game was started from Atomic64Menu on a SummerCart64, the place goes to the SD card, and the panel says "on the card". The menu's page of the game has "Continue" then, also after the console was off. Otherwise the place is gone when the console is off, and the panel says "until power off". The game's own saves are apart from it: going back doesn't change them.
+
+`docs/development/place-file.md` of Atomic64Menu has the format of the file. When the meaning of something in the state changes, raise `LAYOUT` in `n64/keep.c`.
 
 ## What is missing
 

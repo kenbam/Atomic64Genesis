@@ -2,13 +2,16 @@
 #include <string.h>
 #include "keep.h"
 #include "panel.h"
+#include "../save.h"
+#include "save_cart.h"
+#include "to_menu.h"
 #include "picture.h"
 
 /* The CPU draws all of it into the pages that the picture doesn't use now. Colors are RGBA5551, shares go up to 32 */
 typedef struct { const uint8_t *bits; uint8_t wide, step; struct { uint16_t at; uint8_t top, lines; } one[95]; } letters_t;
 #include "letters.h"
 
-enum { WIDE = 320, HIGH = 240, W = 264, H = 120, X = (WIDE - W) / 2, Y = (HIGH - H) / 2, ROUND = 10 };
+enum { WIDE = 320, HIGH = 240, W = 264, H = 136, X = (WIDE - W) / 2, Y = (HIGH - H) / 2, ROUND = 10 };
 enum { ROW = 28, ROWS_X = X + 12, ROWS_Y = Y + 12, ROW_W = 128, VIEW_X = X + W - 14 - VIEW_W, VIEW_Y = Y + 14 };
 static uint16_t *to;
 static uint16_t accent, on_accent;
@@ -102,15 +105,23 @@ static const char *ago(uint32_t fields) {
     static char s[24];
     const uint32_t t = fields / 60;
     if (t < 10) return "just now";
-    if (t < 60) sprintf(s, "%lu sec ago", t / 10 * 10); else if (t < 3600) sprintf(s, "%lu min ago", t / 60); else sprintf(s, "%lu h ago", t / 3600);
+    if (t < 60) sprintf(s, "%lu sec ago", t / 10 * 10); else if (t < 3600) sprintf(s, "%lu min ago", t / 60); else if (t < 86400) sprintf(s, "%lu h ago", t / 3600);
+    else sprintf(s, t < 2 * 86400 ? "%lu day ago" : "%lu days ago", t / 86400);
     return s;
 }
 
+static bool can_exit, stayed;           /* stayed: it couldn't leave */
+static bool there(int row) { return row == 2 ? kept : row < 3 || can_exit; }
+static void leave_for_menu(void) {
+    for (int i = 0; save_changed && i < 1000; i++) { save_frame(); wait_ms(2); }
+    wait_ms(2);
+    to_menu();
+    stayed = true;
+}
 enum { A = 0x8000, B = 0x4000, UP = 0x0800, DOWN = 0x0400 };
 static uint32_t keys(uint32_t w) { const int y = (int8_t)w; return w >> 16 | (y > 40 ? UP : 0) | (y < -40 ? DOWN : 0); }
 
-static uint32_t kept_at;
-static const char *const names[] = {"Continue", "Save here", "Go back"};
+static const char *const names[] = {"Continue", "Save here", "Go back", "Exit"};
 /* The smoked glass over the dark picture, which shows through */
 static void glaze(const uint16_t *dim) {
     memcpy(to, dim, 2 * WIDE * HIGH);
@@ -137,7 +148,7 @@ static void draw(const uint16_t *dim, const uint16_t *glazed, bool whole, bool s
         memcpy(to + (Y + j) * WIDE + X + in, glazed + (Y + j) * WIDE + X + in, 2 * (W - 2 * in));
     }
     box(ROWS_X, ROWS_Y + bar * ROW / 16, ROW_W, ROW - 4, 7, accent, 32);
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < (can_exit ? 4 : 3); i++) {
         /* The letters turn dark while the light passes them */
         int off = bar - 16 * i; if (off < 0) off = -off;
         const uint16_t color = i == 2 && !kept ? faint : off < 8 ? on_accent : white;
@@ -147,32 +158,33 @@ static void draw(const uint16_t *dim, const uint16_t *glazed, bool whole, bool s
     const bool here = chosen == 1 && !done;
     box(VIEW_X - 1, VIEW_Y - 1, VIEW_W + 2, VIEW_H + 2, 6, here || kept ? mix(glass, accent, chosen ? 32 : 14) : faint, 32);
     if (here || kept) view(here ? now_view : keep_view(), VIEW_X, VIEW_Y); else box(VIEW_X, VIEW_Y, VIEW_W, VIEW_H, 5, rgb(2, 2, 3), 32);
-    const char *say = here ? kept ? "replaces old" : "this moment" : kept ? ago(now - kept_at) : "nothing saved";
+    const char *say = chosen == 3 ? stayed ? "try again" : kept_on_card ? "place is kept" : kept ? "place is lost" : "no place kept" : here ? kept ? "replaces old" : "this moment" : done ? kept_on_card ? "on the card" : "until power off" : kept ? kept_at == KEPT_ONCE ? "last time" : ago(now - kept_at) : "nothing saved";
     text(&small, VIEW_X + (VIEW_W - (int)strlen(say) * small.step) / 2, VIEW_Y + VIEW_H + 6, say, here || kept ? white : grey, 32);
     to = page;
 }
 
 void panel(uint32_t (*buttons)(void), uint32_t now) {
     picture_settle();
+    can_exit = to_menu_can(); stayed = false;
     /* The page on the screen, one that is only the dark picture, and one to draw into. The first and the last change places */
     uint16_t *dim = picture_spare(2);
     take(dim);
     to = picture_fourth();
     const uint16_t *glazed = to;
     glaze(dim);
-    int chosen = 0, bar = 0, rise = RISE, next = 1, done = 0, drawn = 0, still = 0;
+    int shown = 0, chosen = 0, bar = 0, rise = RISE, next = 1, done = 0, drawn = 0, still = 0;
     uint32_t before = ~0u;              /* what is held already doesn't count */
     bool leave = false, back = false;
     while (!leave) {
         const uint32_t pressed = keys(buttons()), new = pressed & ~before;
         before = pressed;
-        const int last = kept ? 2 : 1;
         if (!done) {
-            if (new & UP) chosen = chosen ? chosen - 1 : last;
-            if (new & DOWN) chosen = chosen < last ? chosen + 1 : 0;
+            if (new & UP) do chosen = (chosen + 3) % 4; while (!there(chosen));
+            if (new & DOWN) do chosen = (chosen + 1) % 4; while (!there(chosen));
             if (new & B) leave = true;
             if (new & A) {
-                if (chosen == 1) { keep(); memcpy(keep_view(), now_view, sizeof now_view); kept_at = now; done = 40; }
+                if (chosen == 1) { keep(now_view, now); done = shown = kept_on_card ? 40 : 100; }
+                else if (chosen == 3) leave_for_menu();
                 else { leave = true; back = chosen == 2; }
             }
         } else if (!--done || new) leave = true;
@@ -180,7 +192,7 @@ void panel(uint32_t (*buttons)(void), uint32_t now) {
         bar += way > 2 || way < -2 ? way / 3 + (way > 0) - (way < 0) : way;
         rise -= (rise + 3) / 4;
         /* Both pages have to be as they stay */
-        still = way || rise || new || done == 40 ? 0 : still + 1;
+        still = way || rise || new || done == shown ? 0 : still + 1;
         if (still > 2) { wait_ms(12); continue; }
         to = picture_spare(next);
         draw(dim, glazed, drawn < 2, drawn < 16, rise, bar, chosen, now, done);

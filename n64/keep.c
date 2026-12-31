@@ -4,29 +4,43 @@
 #include "../save.h"
 #include "../state.h"
 #include "../jit68/jit68.h"
+#include "card.h"
 #include "keep.h"
 #include "picture.h"
 #include "sound_out.h"
 
-enum { ROOM = 0x30000 };
+/* One more whenever a part changes what it means but not its size. Places from before can't be used then */
+enum { LAYOUT = 1, ROOM = PLACE_SIZE, VIEW_AT = ROOM - 2 * VIEW_W * VIEW_H };
 static uint8_t *place;
-static uint32_t at;
-bool kept;
+static uint32_t at, layout;
+bool kept, kept_on_card;
+uint32_t kept_at;
 
-void keep_start(uint8_t *after, uint32_t room) { place = room >= ROOM ? after : jit68_lend(ROOM); }
-
-static void out(void *from, uint32_t n) { assertf(at + n <= ROOM - 2 * VIEW_W * VIEW_H, "no room for the state"); memcpy(place + at, from, n); at += (n + 7) & ~7; }
+static void out(void *from, uint32_t n) { assertf(at + n <= VIEW_AT, "no room for the state"); memcpy(place + at, from, n); at += (n + 7) & ~7; }
 static void in(void *to, uint32_t n) { memcpy(to, place + at, n); at += (n + 7) & ~7; }
+static void measure(void *part, uint32_t n) { layout = (layout ^ n) * 16777619u; }
 static void all(state_part part) {
     at = 0;
     md_parts(part); cpu68_parts(part); save_parts(part); fit_parts(part); sound_parts(part);
 }
-uint16_t *keep_view(void) { return (uint16_t *)(place + ROOM) - VIEW_W * VIEW_H; }
-void keep(void) { all(out); kept = true; }
+void keep_start(uint8_t *after, uint32_t room) {
+    place = room >= ROOM ? after : jit68_lend(ROOM);
+    layout = LAYOUT;
+    all(measure);
+    uint32_t age;
+    kept = kept_on_card = card_load(place, layout, &age);
+    kept_at = !kept ? 0 : age ? -60 * (age < 800 * 86400 ? age : 800 * 86400) : KEPT_ONCE;
+}
+uint16_t *keep_view(void) { return (uint16_t *)(place + VIEW_AT); }
+void keep(const uint16_t *view, uint32_t now) {
+    all(out);
+    memcpy(keep_view(), view, 2 * VIEW_W * VIEW_H);
+    kept = true; kept_at = now;
+    kept_on_card = card_store(place, layout, now / 60, VIEW_AT, VIEW_W << 16 | VIEW_H);
+}
 void go_back(void) {
     if (!kept) return;
     all(in);
     md_restored(); cpu68_restored();
     picture_new();
 }
-

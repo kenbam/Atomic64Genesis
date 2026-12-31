@@ -56,8 +56,8 @@ void (*md_heard)(uint32_t t, int port, uint32_t v);     /* the PC version compar
 /* Up to three frames wait for the RSP and two for room in the ring, while the next one is written. It reads in pieces of 64 bytes, also behind the end */
 enum { LISTS = 6 };
 static uint32_t lists[LISTS][2][SOUND_MAX + 16] __attribute__((aligned(16)));
+static int set;
 static void lists_next(void) {
-    static int set;
     set = (set + 1) % LISTS;
     md.samples = lists[set][0]; md.notes = lists[set][1];
     md.sample_n = md.note_n = 0;
@@ -662,6 +662,24 @@ void md_frame(uint16_t buttons) {
     clock_back();
 }
 
+/* All of md that is an address. They are other ones in another build */
+static struct { uint8_t *rom, *ram, *vram; const uint8_t *rom8; } own;
+static void addresses(void) {
+    md.rom = own.rom; md.rom8 = own.rom8; md.ram = own.ram; md.vram = own.vram;
+    md.z.read_byte = z_read; md.z.write_byte = z_write; md.z.port_in = z_in; md.z.port_out = z_out; md.z.rmap = md.rmap;
+    for (int p = 0; p < 0x40; p++) md.rmap[p] = (uintptr_t)md.zram - (p & 0x20) * 256, md.wmap[p] = md.rmap[p];
+#ifdef N64
+    for (int p = 0x40; p < 0x80; p++) md.rmap[p] = 0xFE000000u;     /* no memory here: the read traps, see io.S */
+#endif
+#ifdef Z80JIT
+    z80jit_init(&md.z, md.zram, md.wmap);
+#endif
+    memcpy(md.rheld, md.rmap, sizeof md.rheld);
+    for (int p = 0x80; p < 0x100; p++) md.rheld[p] = md.rheld[0x40];
+    map_bank();
+    hold(md.held);
+}
+
 void md_start(const uint8_t *s, uint8_t *rom, const uint8_t *rom8, uint32_t rom_size, uint8_t *ram, uint8_t *vram) {
     uint32_t w[START_WORDS];
     for (int i = 0; i < START_WORDS; i++) w[i] = be32(s + 4 * i);
@@ -673,6 +691,7 @@ void md_start(const uint8_t *s, uint8_t *rom, const uint8_t *rom8, uint32_t rom_
     md.frame_at = md.dma_until = md.bus_until = START_AT;
     w[23] += START_AT; w[45] += START_AT; w[96] += START_AT; w[97] += START_AT;
 #endif
+    own.rom = rom; own.rom8 = rom8; own.ram = ram; own.vram = vram;
     md.rom = rom; md.rom8 = rom8; md.rom_size = rom_size; md.ram = ram; md.vram = vram;
     #define WORDS(to, n) for (int i = 0; i < (n); i += 2, s += 2) *(uint16_t *)((uint8_t *)(to) + i) = s[0] << 8 | s[1]
     if (w[START_EMPTY]) { memset(ram, 0, 0x10000); memset(vram, 0, 0x10000); }
@@ -691,20 +710,9 @@ void md_start(const uint8_t *s, uint8_t *rom, const uint8_t *rom8, uint32_t rom_
     TWO(a_, f_, w[33]); TWO(b_, c_, w[34]); TWO(d_, e_, w[35]); TWO(h_, l_, w[36]);
     z->r = w[37]; z->iff1 = w[38]; z->iff2 = w[39]; z->halted = w[40]; z->interrupt_mode = w[41]; z->i = w[42];
     z->evm_int = z->evm_line = w[38] ? 0xFF : 0;
-    z->read_byte = z_read; z->write_byte = z_write; z->port_in = z_in; z->port_out = z_out; z->rmap = md.rmap;
     md.z_from = w[45]; z->cyc = 0;
     md.bank = w[46]; md.zstate = w[47];
-    for (int p = 0; p < 0x40; p++) md.rmap[p] = (uintptr_t)md.zram - (p & 0x20) * 256, md.wmap[p] = md.rmap[p];
-#ifdef N64
-    for (int p = 0x40; p < 0x80; p++) md.rmap[p] = 0xFE000000u;     /* no memory here: the read traps, see io.S */
-#endif
-#ifdef Z80JIT
-    z80jit_init(&md.z, md.zram, md.wmap);
-#endif
-    memcpy(md.rheld, md.rmap, sizeof md.rheld);
-    for (int p = 0x80; p < 0x100; p++) md.rheld[p] = md.rheld[0x40];
-    map_bank();
-    hold(false);
+    addresses();
     for (int i = 0; i < 24; i++) md.reg[i] = w[48 + i];
     md.f_flag = w[80] >> 7 & 1; md.addr = w[81]; md.code = w[82]; md.second = w[83]; md.latch = w[84];
     md.hint = w[87] != 0; md.vint = w[88] != 0; md.hcount = w[89];
@@ -720,7 +728,6 @@ void md_parts(state_part part) {
     part(&jumped, sizeof jumped); part(&hints_off, sizeof hints_off); part(&md_cut, sizeof md_cut);
 }
 void md_restored(void) {
-#ifdef Z80JIT
-    z80jit_init(&md.z, md.zram, md.wmap);
-#endif
+    addresses();
+    md.samples = lists[set][0]; md.notes = lists[set][1];
 }

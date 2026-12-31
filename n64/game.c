@@ -19,8 +19,8 @@ static void load(void *to, uint32_t from, uint32_t n) {
         PI[4] = 2;                      /* clear its interrupt */
     }
 }
-/* One page of text, then the end. A line has at most 34 characters */
-static __attribute__((noreturn)) void refuse(const char *title, const char *const *lines) {
+/* One page of text. A line has at most 34 characters */
+void game_tell(const char *title, const char *const *lines) {
     /* Not with display_init(): the heap has no room for its pictures */
     picture_start();
     surface_t page = surface_make_linear(picture_page(), FMT_RGBA16, 320, 240), *d = &page;
@@ -30,6 +30,9 @@ static __attribute__((noreturn)) void refuse(const char *title, const char *cons
     graphics_set_color(COLOR(31, 31, 31), 0); graphics_draw_text(d, 24, 64, title);
     graphics_set_color(COLOR(25, 25, 26), 0);
     for (int y = 88; *lines; lines++, y += 12) graphics_draw_text(d, 24, y, *lines);
+}
+static __attribute__((noreturn)) void refuse(const char *title, const char *const *lines) {
+    game_tell(title, lines);
     debugf("REFUSED: %s\n", title);
     while (1) {}
 }

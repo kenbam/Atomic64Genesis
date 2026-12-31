@@ -7,4 +7,5 @@
 /* Reads the plain Genesis ROM at 0x200000 of the cartridge and makes the START_WORDS words of the state at power on, for md_start(). Returns its size. Comes back only with a game: anything
    else gets a page that says what is wrong. Before picture_start(). */
 uint32_t game_load(uint8_t *rom, uint32_t *w);
+void game_tell(const char *title, const char *const *lines);     /* a page of text, the last line is 0 */
 #endif

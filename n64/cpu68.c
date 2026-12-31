@@ -350,6 +350,7 @@ int cpu68_waits(uint32_t *to) { for (int i = 0; i < waiting; i++) to[i] = waits[
 
 void cpu68_parts(state_part part) { part(&m64k, sizeof m64k); }
 void cpu68_restored(void) {
+    m64k_set_hook_irqack(&m64k, ack, NULL);
     late = 0;
     waiting = 0;
     m64k_set_idle_pcs(waits, 0);
