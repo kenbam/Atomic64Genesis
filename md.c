@@ -125,7 +125,14 @@ static inline uint32_t z_time(void) { return md.z_from + 15 * (uint32_t)md.z.cyc
 
 static void map_bank(void) {
     uint32_t b = md.bank < md.rom_size ? md.bank : 0;
-    for (int p = 0x80; p < 0x100; p++) md.rmap[p] = (uintptr_t)(md.rom8 + b) - 0x8000;
+    const uintptr_t to = (uintptr_t)(md.rom8 + b) - 0x8000;
+#ifdef N64
+    typedef uint64_t __attribute__((may_alias)) two;    /* entries at once: some games change the bank all the time */
+    const uint64_t both = (uint64_t)to << 32 | to;
+    for (two *p = (two *)&md.rmap[0x80], *end = p + 64; p < end; p += 4) p[0] = p[1] = p[2] = p[3] = both;
+#else
+    for (int p = 0x80; p < 0x100; p++) md.rmap[p] = to;
+#endif
     md.mapped = md.bank;
 }
 /* While a DMA may hold the bus, the Z80 reads through a second table in which the cartridge is missing. Every read then asks md_z80_read. */
