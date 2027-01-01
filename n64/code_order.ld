@@ -92,7 +92,6 @@
 . = ALIGN(32); */picture.o(.text.sprites) /* at 0x80019C00 */
 . = ALIGN(32); */z80jit.o(.text.read_at) /* at 0x8001A100 */
 . = ALIGN(32); */sound.o(.text.sound_start) /* at 0x8001A360 */
-. = ALIGN(32); */jit68.o(.text.jit68_link) /* at 0x8001A3C0 */
 . = ALIGN(32); */z80jit.o(.text.rotate) /* at 0x8001A3E0 */
 . = ALIGN(32); */picture.o(.text.sprite) /* at 0x8001A620 */
 . = ALIGN(32); */picture.o(.text.darken) /* at 0x8001A9C0 */

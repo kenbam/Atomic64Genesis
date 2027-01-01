@@ -313,8 +313,8 @@ static int8_t own[SLOTS], where[24];
 static uint8_t bits[SLOTS];     /* how many of the low bits are right */
 static uint16_t used[SLOTS], now;
 static int32_t off[8];
-/* The empty delay slot of the newest way out. What is needed soon goes there: the next cycles, or a register's value */
-typedef struct { uint32_t *from, to; int16_t cyc; uint8_t r, size : 4, flags : 3, core : 1; } way;     /* flags: those still to be made there, from register r. core: m64k goes on */
+/* The empty delay slot of the newest way out. A register's value that is needed soon goes there */
+typedef struct { uint32_t *from, to; uint8_t r, size : 4, flags : 3, core : 1; } way;     /* flags: those still to be made there, from register r. core: m64k goes on */
 static way ways[3 * MOST + 4];
 static int way_n;
 static uint32_t *gap;
@@ -369,16 +369,16 @@ static void move_on(int n, int by) {
 static int cyc, total;          /* not taken off yet; since the start of the block */
 static void charge(int n) { cyc += n; total += n; }
 static void sync(void) {
-    if (!cyc) return;
-    uint32_t *w = ADDIU(A1, A1, -cyc);
-    if (gap && way_n) { *gap = *w; jit_at = w; ways[way_n - 1].cyc -= cyc; gap = 0; }
+    if (cyc) ADDIU(A1, A1, -cyc);
     cyc = 0;
 }
-/* A way out of the block. Taken if the branch `b` is, whose delay slot comes next. Where the run ends it is a jump as well:
-   the block that is made there begins the next run, or m64k would */
+/* A way out of the block. Taken if the branch `b` is, whose delay slot takes the cycles off. Where the run ends it is a jump as well: the block
+   that is made there begins the next run, or m64k would */
 static void leave(uint32_t *b, uint32_t to, int cycles, bool core) {
-    gap = NOP();
-    ways[way_n++] = (way){.from = b, .to = to, .cyc = cycles, .core = core};
+    gap = ADDIU(A1, A1, -cycles);
+    if (cycles) gap = 0; else *gap = 0;
+    cyc -= cycles;
+    ways[way_n++] = (way){.from = b, .to = to, .core = core};
 }
 
 static void number(int r, int32_t v) {
@@ -510,17 +510,36 @@ static uint32_t *find(uint32_t pc) {
     for (int b = first[pc >> 1 & (PLACES - 1)]; b; b = more[b - 1]) if (blocks[b - 1].pc == pc) return blocks[b - 1].code;
     return 0;
 }
-static void jump_to(uint32_t to, int cycles, const void *how) {
-    bool other = (to & 1) || !(to < JIT68_TEST + 0x1000 || (in_ram(to) && to >> 24 == from >> 24 && in_ram(from))) || (in_ram(from) && !in_ram(to)) || jit68_wait(to);
-#ifndef JIT68_CHECK
-    uint32_t *c = other ? 0 : find(to);
-    if (c) { J(c); ADDIU(A1, A1, -cycles); return; }
-#endif
-    ADDIU(A1, A1, -cycles);
+/* What seldom runs lies apart from the blocks, or it would take their room in the instruction cache. A branch reaches 32768 instructions */
+#define APART 4096
+static uint32_t *apart, *apart_end;
+static bool apart_used(const uint32_t *at) { return apart_end - apart < 1024 || at - apart > 28000; }
+static void turn(void) { uint32_t *t = jit_at; jit_at = apart; apart = t; }      /* writes there from now on, or here again */
+static bool elsewhere(uint32_t to) {            /* not by a tie between two blocks */
+    return (to & 1) || !(to < JIT68_TEST + 0x1000 || (in_ram(to) && to >> 24 == from >> 24 && in_ram(from))) || (in_ram(from) && !in_ram(to)) || jit68_wait(to);
+}
+/* Looks for the block at `to`. When there is one, the jump or branch at `site` goes there itself, see jit68_link() */
+static void tie(uint32_t to, const void *how, uint32_t *site) {
+    const bool other = elsewhere(to);
     LUI(T4, to >> 16);
     if (other) J(jit68_go); else JAL(how);
     ORI(T4, T4, to);
+    if (!other) op_((uint32_t)site);
 }
+static uint32_t *known(uint32_t to) {
+#ifdef JIT68_CHECK
+    return 0;
+#else
+    return elsewhere(to) ? 0 : find(to);
+#endif
+}
+static void jump_to(uint32_t to, int cycles, const void *how) {
+    uint32_t *c = known(to), *site = J(c ? c : apart);
+    ADDIU(A1, A1, -cycles);
+    if (c) return;
+    turn(); tie(to, how, site); turn();
+}
+static bool reaches(const uint32_t *from, const uint32_t *to) { return to - from - 1 == (int16_t)(to - from - 1); }
 static void mapped_pc(uint32_t pc) { pc |= 0xFF000000; LUI(T5, pc >> 16); ORI(T5, T5, pc); }
 
 /* ---- One instruction ---- */
@@ -913,12 +932,12 @@ static void same_program(uint32_t start, uint32_t end) {
         no[n++] = BNE(T1, T2);
         NOP();
     }
-    uint32_t *yes = BEQ(ZERO, ZERO); NOP();
+    turn();
     for (int i = 1; i < n; i++) jit_here(no[i]);
     mapped_pc(start); J(jit68_stale); NOP();
     jit_here(no[0]);
     mapped_pc(start); J(jit68_core); NOP();
-    jit_here(yes);
+    turn();
 }
 /* The flags are made from its result alone. When the next instruction makes others, they are only needed where the block is left: made there then */
 static bool later(const ins *i) {
@@ -948,7 +967,8 @@ static uint32_t *translate(uint32_t start, bool careful) {
         after = (after & ~i->writes) | i->reads;
     }
     jit_begin(&jit68);
-    uint32_t *top = jit_at;
+    if (apart_used(jit_at)) { apart = jit_at; apart_end = jit68.next = jit_at += APART; }
+    uint32_t *const top = jit_at, *const top_apart = apart;
     for (int k = 0; k < SLOTS; k++) own[k] = -1, used[k] = 0;
     memset(where, -1, sizeof where);
     cyc = total = way_n = 0; now = 0; clean = false;
@@ -975,7 +995,7 @@ static uint32_t *translate(uint32_t start, bool careful) {
         case DBCC: {
             uint32_t *over = i->cc == 1 ? 0 : branch(i->cc);
             if (over) NOP();
-            int d = value(i->dst.reg, 2);
+            const int d = value(i->dst.reg, 2), before = cyc;
             ANDI(T0, d, 0xFFFF);
             ADDIU(d, d, -1); changed(i->dst.reg, 2);
             leave(BNE(T0, ZERO), i->to, cyc + 10, false);
@@ -983,7 +1003,7 @@ static uint32_t *translate(uint32_t start, bool careful) {
             /* The two ways on have different things in the registers, so both are ends */
             jump_to(i->next, cyc + 14, jit68_next);
             jit_here(over);
-            jump_to(i->next, cyc + 12, jit68_next);
+            jump_to(i->next, before + 12, jit68_next);
             goto stubs;
         }
         case BRA: jump_to(i->to, cyc + 10, jit68_tie); goto stubs;
@@ -1024,16 +1044,26 @@ static uint32_t *translate(uint32_t start, bool careful) {
     }
 stubs:
     gap = 0;
+    turn();
     for (int k = 0; k < way_n; k++) {
-        jit_here(ways[k].from);
-        if (ways[k].flags) { live = ways[k].flags; flags_of(ways[k].r, ways[k].size); }
-        if (ways[k].core) { mapped_pc(ways[k].to); J(jit68_core); ADDIU(A1, A1, -ways[k].cyc); }
-        else jump_to(ways[k].to, ways[k].cyc, jit68_tie);
+        const way *w = &ways[k];
+        uint32_t *c = w->flags || w->core ? 0 : w->to == start && !careful ? top : known(w->to);
+#ifdef JIT68_CHECK
+        c = 0;
+#endif
+        if (c && reaches(w->from, c)) { jit_aim(w->from, c); continue; }
+        jit_here(w->from);
+        if (w->flags) { live = w->flags; flags_of(w->r, w->size); }
+        if (w->core) { mapped_pc(w->to); J(jit68_core); NOP(); }
+        else tie(w->to, jit68_tie, w->flags ? 0 : w->from);
     }
     *check |= -need & 0xFFFF;
     jit_here(late);
     mapped_pc(start);
     if (careful || in_ram(start)) J(jit68_core), NOP(); else JAL(jit68_late), NOP(), op_(0);        /* how often */
+    turn();
+    jit_visible(top_apart, apart);
+    assertf(apart <= apart_end && jit_at - top_apart < 32768, "too much or too far apart at %06lx", start);
     assertf(jit_at - top < 2048, "a block of %d words at %06lx", (int)(jit_at - top), start);
 #ifdef JIT68_CHECK
     if (in_ram(start)) for (uint32_t a = start; a < in[n - 1].next; a += 2) if (live_word(a)) { jit68_live_blocks++; break; }
@@ -1075,12 +1105,16 @@ void jit68_count_print(int frames) {
 static void cleared(void) {
     memset(jit68_places, 0, sizeof jit68_places);
     memset(first, 0, sizeof first);
+    apart = apart_end = 0;
+}
+static __attribute__((noinline)) void make_room(void) {
+    if (jit_room(&jit68) && apart_used(jit68.next) && jit68.next + APART + 2048 >= jit68.end) jit_clear(&jit68);
 }
 static uint32_t *make(uint32_t pc) {
     uint32_t *c = find(pc);
     if (c || jit68_wait(pc)) return c;
     uint32_t t = TICKS_READ();
-    jit_room(&jit68);
+    make_room();
     c = translate(pc, false);
     t = TICKS_READ() - t;
     jit68_ticks += t; jit68_frame += t;
@@ -1131,7 +1165,15 @@ void jit68_changed(uint32_t m) {
     if (jit68_places[i].pc == m) jit68_places[i].pc = 0;
     jit68_cold[i] = COLD68;
 }
-void jit68_link(uint32_t *from, const uint32_t *to) { jit_link(&jit68, from, to); }
+/* A tie found its block: the jump or branch named behind it goes there from now on. The tie does, if there is none or the block is too far */
+void jit68_link(uint32_t *from, const uint32_t *to) {
+    uint32_t *site = (uint32_t *)from[2];
+    if (site && *site >> 26 != 2) {
+        if (reaches(site, to)) { jit_aim(site, to); jit_visible(site, site + 1); return; }
+        site = 0;
+    }
+    jit_link(&jit68, site ? site : from, to);
+}
 uint32_t *jit68_get(uint32_t pc) {
     uint32_t *c = make(pc);
     if (c) jit68_places[pc >> 1 & (PLACES - 1)] = (jit68_place){pc | 0xFF000000, c};
