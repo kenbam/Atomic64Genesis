@@ -43,6 +43,9 @@ static bool masking;                    /* the planes go into `shade`, in the mo
 #define SPRITE_MODE (SOM_CYCLE_1 | SOM_TLUT_RGBA16 | SOM_ALPHACOMPARE_THRESHOLD | SOM_TF0_RGB | SOM_TF1_RGB | SOM_RGBDITHER_NONE | SOM_ALPHADITHER_NONE | SOM_COVERAGE_DEST_ZAP)
 
 #define CMD(op, hi, lo) (*p++ = (uint64_t)((uint32_t)(op) << 24 | (uint32_t)(hi)) << 32 | (uint32_t)(lo))
+/* Behind all other code, so that it moves none of it to other places in the cache */
+#define LAST __attribute__((noinline, section("last_text")))
+#define LAST_DATA __attribute__((section(".gnu.linkonce.b.last")))
 static inline uint32_t phys(const void *a) { return (uint32_t)a & 0x1FFFFFFF; }
 #define DPC(n) ((volatile uint32_t *)0xA4100000)[n]
 #define VI(n) ((volatile uint32_t *)0xA4400000)[n]
@@ -399,7 +402,8 @@ static void plane(const uint8_t *reg, int k, int w, int h, int x0, int x1, int y
 /* Goes through the chain once and finds the lines on which each sprite is seen. A line shows 20 sprites and 320 pixels, 16 and 256 in
    the narrow mode. A sprite at 0 hides the later ones on its lines, if one that is not at 0 came before. The sprite that crosses the
    limit of pixels is drawn whole here. */
-static struct { uint8_t at; bool depth; uint32_t lines; } chain[160];
+static struct { uint8_t at; bool depth; uint8_t kinds; uint32_t lines; } chain[160];     /* kinds: of pixels, in palette 3 of a picture with shadow and highlight */
+enum { PLAIN = 1, SHADOW = 2, HIGHLIGHT = 4, OPERATES = SHADOW | HIGHLIGHT };
 static int chained, veiled;
 static const uint16_t *table;            /* the sprite table. After a change in the middle of the picture a copy: the 80 from before, then the others */
 static uint32_t line[224];
@@ -452,6 +456,29 @@ static void find_sprites(void) {
     }
 }
 
+/* Color 15 of palette 3 makes a shadow and 14 a highlight. Most sprites have only some of the kinds, and each is drawn on its own */
+static LAST void find_kinds(void) {
+    for (int n = 0; n < chained; n++) {
+        const uint16_t *s = table + 4 * chain[n].at;
+        uint32_t plain = 0, shadow = 0, high = 0;
+        chain[n].kinds = PLAIN;
+        if ((s[2] >> 13 & 3) != 3) continue;
+        int same = 0;                   /* one tile often comes several times */
+        while (same < n && (((table[4 * chain[same].at + 2] ^ s[2]) & 0x67FF) || ((table[4 * chain[same].at + 1] ^ s[1]) & 0x0F00))) same++;
+        if (same < n) { chain[n].kinds = chain[same].kinds; continue; }
+        for (int i = 0, all = ((s[1] >> 10 & 3) + 1) * ((s[1] >> 8 & 3) + 1); i < all && !(plain && shadow && high); i++) {
+            const uint32_t *t = (const uint32_t *)(md.vram + ((s[2] + i) & 0x7FF) * 32);
+            for (int k = 0; k < 8; k++) {
+                const uint32_t v = t[k], top = v & v << 1 & v << 2 & 0x88888888;       /* 14 and 15 */
+                shadow |= top & v << 3;
+                high |= top & ~(v << 3);
+                plain |= (v | v << 1 | v << 2 | v << 3) & 0x88888888 & ~top;
+            }
+        }
+        chain[n].kinds = (plain ? PLAIN : 0) | (shadow ? SHADOW : 0) | (high ? HIGHLIGHT : 0);
+    }
+}
+
 /* Far depth where a sprite may be hidden, still in fill mode */
 static void depths(uint32_t picture) {
     if (!veiled) return;
@@ -499,6 +526,22 @@ static void sprite(const uint16_t *s, uint32_t lines, int colors) {
 #define BLEND (SOM_BLENDING | SOM_READ_ENABLE | RDPQ_BLENDER((IN_RGB, IN_ALPHA, MEMORY_RGB, INV_MUX_ALPHA)))
 enum { HALF = 0x80, THIRD = 0x55 };
 
+/* The pixels of a sprite that make a shadow or a highlight: into the mask, or with priority at once. Apart, as sprites() can't grow in its place */
+static LAST void shading_sprite(const uint16_t *s, uint32_t lines, int kinds, bool deep) {
+    if (masking) {
+        if (kinds & SHADOW) { CMD(0x2E, 0, (uint32_t)SHADED << 16); sprite(s, lines, 9); CMD(0x27, 0, 0); }
+        if (kinds & HIGHLIGHT) { CMD(0x2E, 0, (uint32_t)LIT << 16); sprite(s, lines, 10); }
+        return;
+    }
+    const uint64_t was = SPRITE_MODE | (deep ? SOM_ZSOURCE_PRIM | SOM_Z_COMPARE : 0);
+    mode(was | BLEND);
+    COMBINE(RDPQ_COMBINER1((ZERO, ZERO, ZERO, TEX0), (TEX0, ZERO, PRIM, ZERO)));
+    if (kinds & SHADOW) { CMD(0x3A, 0, HALF); sprite(s, lines, 9); CMD(0x27, 0, 0); }
+    if (kinds & HIGHLIGHT) { CMD(0x3A, 0, THIRD); sprite(s, lines, 10); }
+    mode(was);
+    COMBINE(DRAWN);
+}
+
 /* The last in the chain first, on the lines y0 to y1. In a picture with shadow and highlight colors 14 and 15 of palette 3 only change what
    is behind them. In sprites without priority they do that in `shade`. Those with priority make it darker or lighter at once */
 static void sprites(int y0, int y1, bool prio, bool shading) {
@@ -507,8 +550,9 @@ static void sprites(int y0, int y1, bool prio, bool shading) {
     for (int n = chained; n--; ) {
         const uint16_t *s = t + 4 * chain[n].at;
         uint32_t e = s[2];
-        bool operates = shading && (e >> 13 & 3) == 3;
-        if ((e >> 15) != prio || (masking && !operates)) continue;
+        const int kinds = shading ? chain[n].kinds : PLAIN;
+        const bool operates = kinds & OPERATES;
+        if ((e >> 15) != prio || !(masking ? operates : kinds & PLAIN || (operates && prio))) continue;
         int y = (s[0] & 0x1FF) - 128, w = (s[1] >> 10 & 3) + 1, h = 8 * ((s[1] >> 8 & 3) + 1);
         uint32_t lines = chain[n].lines;
         if (y < y0) lines = y0 - y < 32 ? lines >> (y0 - y) << (y0 - y) : 0;
@@ -524,20 +568,8 @@ static void sprites(int y0, int y1, bool prio, bool shading) {
         CMD(0x3D, 2 << 21 | 1 << 19 | 3, phys(md.vram + (e & 0x7FF) * 32));
         CMD(0x35, 2 << 21 | 1 << 19 | 1 << 9, 1 << 24);
         CMD(0x34, 0, 1 << 24 | 3 << 14 | (w * h - 1) << 2);
-        if (masking) {
-            CMD(0x2E, 0, (uint32_t)SHADED << 16); sprite(s, lines, 9);
-            CMD(0x27, 0, 0); CMD(0x2E, 0, (uint32_t)LIT << 16); sprite(s, lines, 10);
-            continue;
-        }
-        sprite(s, lines, operates ? 8 : e >> 13 & 7);
-        if (!operates || !prio) continue;
-        uint64_t was = SPRITE_MODE | (deep ? SOM_ZSOURCE_PRIM | SOM_Z_COMPARE : 0);
-        mode(was | BLEND);
-        COMBINE(RDPQ_COMBINER1((ZERO, ZERO, ZERO, TEX0), (TEX0, ZERO, PRIM, ZERO)));
-        CMD(0x3A, 0, HALF); sprite(s, lines, 9);
-        CMD(0x27, 0, 0); CMD(0x3A, 0, THIRD); sprite(s, lines, 10);
-        mode(was);
-        COMBINE(DRAWN);
+        if (!masking && kinds & PLAIN) sprite(s, lines, operates ? 8 : e >> 13 & 7);
+        if (masking || (operates && prio)) shading_sprite(s, lines, kinds, deep);
     }
 }
 
@@ -571,6 +603,58 @@ static void both(const uint8_t *reg, int band, int y0, int y1, bool prio) {
     sprites(y0, y1, prio, shades(reg));
 }
 static void fill(int x0, int x1, int y0, int y1) { if (!FULL) CMD(0x36, (x1 - 1) << 14 | (y1 + 7) << 2, x0 << 14 | (y0 + 8) << 2); }
+/* Where the lines of a band may get dark: a bit for each cell of the screen, in rows of 8 lines. Nothing has to be done elsewhere. First a
+   plane's cells with priority are noted for each line, then they are drawn where the band has something dark */
+static LAST_DATA uint64_t lit[224], dark[28 + BANDS];
+static LAST_DATA int dark_n;
+static LAST_DATA const uint64_t *dark_row;        /* of this band, for line 0 of the screen */
+static LAST_DATA bool noting;
+static uint64_t cells_of(int from, int to) { return from < to ? ((1ull << (to - from)) - 1) << from : 0; }
+static LAST void lit_part(int x0, int x1, int y0, int y1) {
+    if (noting) {
+        const uint64_t m = cells_of((x0 + 7) >> 3, x1 >> 3);
+        for (int y = y0; y < y1; y++) lit[y] |= m;
+        return;
+    }
+    const uint64_t m = cells_of(x0 >> 3, (x1 + 7) >> 3);
+    for (int r = y0 >> 3; r <= (y1 - 1) >> 3; r++) if (dark_row[r] & m) { fill(x0, x1, y0, y1); return; }
+}
+static LAST bool find_dark(int y0, int y1) {
+    uint64_t *row = dark + dark_n - (y0 >> 3), any = 0;
+    dark_row = row;
+    for (int r = y0 >> 3; r <= (y1 - 1) >> 3; r++, dark_n++) {
+        uint64_t m = ~0ull;
+        for (int y = r * 8 < y0 ? y0 : r * 8; y < y1 && y < r * 8 + 8; y++) m &= lit[y];
+        row[r] = ~m & cells_of(0, 40);
+    }
+    for (int n = 0; n < chained; n++) {
+        const uint16_t *s = table + 4 * chain[n].at;
+        if (!(chain[n].kinds & OPERATES) || s[2] >> 15) continue;
+        int y = (s[0] & 0x1FF) - 128, x = (s[3] & 0x1FF) - 128, to = y + 8 * ((s[1] >> 8 & 3) + 1), x1 = x + 8 * ((s[1] >> 10 & 3) + 1);
+        if (y < y0) y = y0;
+        if (to > y1) to = y1;
+        if (x < 0) x = 0;
+        if (x1 > 320) x1 = 320;
+        for (int r = y >> 3; y < to && r <= (to - 1) >> 3; r++) row[r] |= cells_of(x >> 3, (x1 + 7) >> 3);
+    }
+    for (int r = y0 >> 3; r <= (y1 - 1) >> 3; r++) any |= row[r];
+    return any;
+}
+/* The dark cells as rectangles. `more`: a mode that doesn't draw the last column and line, unlike the fill mode */
+static LAST void each_dark(const uint64_t *row, int y0, int y1, int more) {
+    for (int r = y0 >> 3, end, last = (y1 - 1) >> 3; r <= last; r = end) {
+        for (end = r + 1; end <= last && row[end] == row[r]; end++) {}
+        const int from = r * 8 < y0 ? y0 : r * 8, to = end * 8 > y1 ? y1 : end * 8;
+        uint64_t m = row[r];
+        for (int c = 0; m >> c; c++) {
+            if (!(m >> c & 1)) continue;
+            int c1 = c;
+            while (m >> c1 & 1) c1++;
+            if (!FULL) CMD(0x36, (c1 * 8 - 1 + more) << 14 | (to + 7 + more) << 2, c * 8 << 14 | (from + 8) << 2);
+            c = c1;
+        }
+    }
+}
 /* In fill mode: the cells of a plane that have priority. The same way through the plane as plane() */
 static __attribute__((noinline)) void light(const uint8_t *reg, int k, int w, int h, int x0, int x1, int y0, int y1, bool prio) {
     (void)prio;
@@ -580,15 +664,15 @@ static __attribute__((noinline)) void light(const uint8_t *reg, int k, int w, in
         const int v = k == 2 ? y : (y + md.line_vs[y][k]) & (h - 1), s = k == 2 ? 0 : -across(reg, k, y) & (w - 1), row = v >> 3;
         for (n = 1; y + n < y1 && (v + n) >> 3 == row && (k == 2 || (((y + n + md.line_vs[y + n][k]) & (h - 1)) == v + n && (-across(reg, k, y + n) & (w - 1)) == s)); n++) {}
         const int lit = high[at][row];
-        if (lit == all) { if (y + n == y1) fill(x0, x1, from, y1); continue; }
-        if (from < y) fill(x0, x1, from, y);
+        if (lit == all) { if (y + n == y1) lit_part(x0, x1, from, y1); continue; }
+        if (from < y) lit_part(x0, x1, from, y);
         from = y + n;
         if (!lit) continue;
         const uint16_t *e = seen[at] + row * all;
         for (int x = x0, c = (x0 + s) >> 3, next = x0 + 8 - ((x0 + s) & 7), since = -1; ; x = next, next += 8, c++) {
             const bool on = x < x1 && e[c & (all - 1)] >> 15;
             if (on && since < 0) since = x;
-            if (!on && since >= 0) { fill(since, x, y, y + n); since = -1; }
+            if (!on && since >= 0) { lit_part(since, x, y, y + n); since = -1; }
             if (x >= x1) break;
         }
     }
@@ -598,11 +682,14 @@ static void uneven_plane(const uint8_t *reg, int k, int w, int h, int x0, int x1
 }
 /* Before anything else is in the picture: where these lines get dark. What it draws into the picture is covered later */
 static __attribute__((noinline)) void mask(const uint8_t *reg, int band, int y0, int y1, uint32_t picture) {
+    memset(lit + y0, 0, (y1 - y0) * sizeof *lit);
+    noting = true; behind(reg, y0, y1, true, light); noting = false;
+    if (!find_dark(y0, y1)) return;
     CMD(0x27, 0, 0);
     CMD(0x3F, 2 << 19 | 319, phys(shade));
     mode(SOM_CYCLE_FILL);
     CMD(0x37, 0, 0xFFFCFFFC);
-    fill(0, 320, y0, y1);
+    each_dark(dark_row, y0, y1, 0);
     CMD(0x27, 0, 0);
     CMD(0x37, 0, LIT_Z << 16 | LIT_Z);
     behind(reg, y0, y1, true, light);
@@ -625,13 +712,17 @@ static __attribute__((noinline)) void mask(const uint8_t *reg, int band, int y0,
 }
 /* All that is drawn so far without priority gets half as bright */
 static __attribute__((noinline)) void darken(int y0, int y1) {
+    const uint64_t *row = dark + dark_n - (y0 >> 3);
+    uint64_t any = 0;
+    for (int r = y0 >> 3; r <= (y1 - 1) >> 3; r++, dark_n++) any |= row[r];
+    if (!any) return;
     CMD(0x27, 0, 0);
     CMD(0x3E, 0, phys(shade));
     mode(SOM_CYCLE_1 | SOM_RGBDITHER_NONE | SOM_ALPHADITHER_NONE | SOM_COVERAGE_DEST_ZAP | SOM_ZSOURCE_PRIM | SOM_Z_COMPARE | BLEND);
     COMBINE(RDPQ_COMBINER1((ZERO, ZERO, ZERO, ZERO), (ZERO, ZERO, ZERO, PRIM)));
     CMD(0x3A, 0, HALF);
     CMD(0x2E, 0, (uint32_t)EDGE << 16);
-    CMD(0x36, 320 << 14 | (y1 + 8) << 2, (y0 + 8) << 2);
+    each_dark(row, y0, y1, 1);
     CMD(0x27, 0, 0);
     CMD(0x3E, 0, phys(depth));
 }
@@ -719,6 +810,10 @@ bool picture(void) {
     CMD(0x2D, 0, 320 << 14 | 240 << 2);
     if (on) {
         find_sprites();
+        dark_n = 0;
+        bool any = false;
+        for (int b = 0; b <= md_bands; b++) any |= shades(REG(b));
+        if (any) find_kinds();
         for (int b = 0, from = 0; b <= md_bands; from = TO(b), b++) if (shades(REG(b))) mask(REG(b), b, from, TO(b), phys(frame[next]));
     }
     mode(SOM_CYCLE_FILL);
@@ -734,6 +829,7 @@ bool picture(void) {
     }
     if (on) {
         depths(phys(frame[next]));
+        dark_n = 0;
         for (int b = 0, from = 0; b <= md_bands; from = TO(b), b++) if (REG(b)[1] & 0x40)
             for (int prio = 0; prio < 2; prio++) {
                 both(REG(b), b, from, TO(b), prio);

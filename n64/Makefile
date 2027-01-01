@@ -15,7 +15,7 @@ $(BUILD_DIR)/atomic64genesis.elf: order.ld
 # they were measured, or each change of the program moves them too
 order.ld: code_order.ld
 	sed -e '/^\. +=/d' -e 's|^\. = ALIGN(32); \(.*\) /\* at \(0x[0-9A-F]*\) \*/|. = \2 - 0x80000400; &|; s|; \. = ALIGN(32);|;|' code_order.ld > placed.ld
-	sed -e 's|^ *\*(\.text)$$|INCLUDE placed.ld\n&|' -e 's|^ *\.sbss .*|. = (. \& ~0x1FFF) + 0x1810;\n&|' -e 's|^ *\.rodata : {|. = ((. + 0x1B27) \& ~0x1FFF) + 0x4D8;\n&|' $(N64_INST)/mips64-elf/lib/n64.ld > $@
+	sed -e 's|^ *\*(\.text)$$|INCLUDE placed.ld\n&|' -e 's|^ *\*(\.fini)$$|&\n*(last_text)|' -e 's|^ *\.sbss .*|. = (. \& ~0x1FFF) + 0x1810;\n&|' -e 's|^ *\.rodata : {|. = ((. + 0x1B27) \& ~0x1FFF) + 0x4D8;\n&|' $(N64_INST)/mips64-elf/lib/n64.ld > $@
 all: atomic64genesis.z64
 $(BUILD_DIR)/atomic64genesis.elf: $(OBJ)
 atomic64genesis.z64: N64_ROM_TITLE = "Atomic64 Genesis"
