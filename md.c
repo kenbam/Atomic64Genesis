@@ -345,6 +345,18 @@ static void band_to(uint32_t t) {
     memcpy(b->reg, md.reg, sizeof b->reg);
     b->to = band_from = l;
 }
+uint16_t md_table[320];
+int md_table_to;
+/* The video memory gets something at md.addr, or the address of the sprite table changes. Greatest Heavyweights has other sprites for its
+   status line. Only the first change in a picture is kept */
+static __attribute__((noinline)) void table_before(uint32_t t, bool all) {
+    uint32_t to = all ? 0 : md.addr, n = all ? 0x10000 : md.code & 0x20 ? 2 * (md.reg[19] | md.reg[20] << 8) : 2;
+    const uint32_t at = (md.reg[5] & (md.reg[12] & 1 ? 0x7E : 0x7F)) << 9;
+    int l = (int)((t - md.frame_at) / LINE) - 38 + 1;
+    if (md_table_to || l <= 0 || l > 223 || to >= at + sizeof md_table || to + n <= at) return;
+    memcpy(md_table, md.vram + at, sizeof md_table);
+    md_table_to = l;
+}
 static void put(uint32_t v) {
     uint32_t a = md.addr;
     switch (md.code & 15) {
@@ -389,18 +401,20 @@ static uint32_t dma_time(uint32_t places, uint32_t t, int kind) {
     return dma_long(places, in, slow, fast);
 }
 
+static __attribute__((noinline)) void copy(uint32_t n) {
+    for (uint32_t from = md.reg[21] | md.reg[22] << 8; n--; from = (from + 1) & 0xFFFF) {
+        uint16_t w = RD16(md.vram, from & 0xFFFE);
+        put8(md.addr, from & 1 ? w : w >> 8);
+        md.addr = (md.addr + md.reg[15]) & 0xFFFF;
+    }
+}
 static void dma(uint32_t t) {
     uint32_t n = md.reg[19] | md.reg[20] << 8;
     if (!n) n = 0x10000;
     if (md.reg[23] >> 6 == 2) { md.fill = true; return; }
     if (md.reg[23] >> 6 == 3) {
-        uint32_t from = md.reg[21] | md.reg[22] << 8;
         md.dma_until = t + dma_time(2 * n, t, VIDEO);
-        for (; n--; from = (from + 1) & 0xFFFF) {
-            uint16_t w = RD16(md.vram, from & 0xFFFE);
-            put8(md.addr, from & 1 ? w : w >> 8);
-            md.addr = (md.addr + md.reg[15]) & 0xFFFF;
-        }
+        copy(n);
         return;
     }
     uint32_t from = (md.reg[21] | md.reg[22] << 8 | (uint32_t)md.reg[23] << 16) << 1, to = from + 2 * n;
@@ -432,18 +446,20 @@ bool md_cut;                     /* it has to end now */
 static __attribute__((noinline)) void hints_again(int r, uint8_t change, uint32_t w) {
     if (change && (r == 10 || (r == 0 && w & 0x10))) { md_cut = true; cpu68_break(); }
 }
+static __attribute__((noinline)) void before(int r, uint32_t t) { if (r == 5) table_before(t, true); else band_to(t); }
 static void control(uint32_t w, uint32_t t) {
     if (md.second) {
         md.second = false;
         md.latch = (w & 3) << 14;
         md.addr = md.latch | (md.addr & 0x3FFF);
         md.code = (md.code & 3) | (w >> 2 & 0x3C);
+        if ((md.code & 15) == 1) table_before(t, false);
         if ((md.code & 0x20) && (md.reg[1] & 0x10)) dma(t);
     } else if ((w & 0xC000) == 0x8000) {
         int r = w >> 8 & 31;
         if (r > 23) return;
         uint8_t old = md.reg[r];
-        if (old != (uint8_t)w && (0x63882 >> r & 1)) band_to(t);      /* display on, backdrop, scrolling, shadow, window */
+        if (old != (uint8_t)w && (0x638A2 >> r & 1)) before(r, t);    /* display on, sprites, backdrop, scrolling, shadow, window */
         md.reg[r] = w;
         if (hints_off) hints_again(r, old ^ w, w);
         if (r < 2 && ((old ^ w) & (r ? 0x20 : 0x10))) {
@@ -543,6 +559,7 @@ bool md_late(const uint32_t *q) {
     const uint32_t v = q[1];
     if (!(q[0] & 4)) return late_data(q);
     if (!q[3] || md.second || v >> 30 == 2) return false;
+    if (v >> 30 == 1 && ((v & 3) << 14 | (v >> 16 & 0x3FFF)) - ((md.reg[5] & 0x7E) << 9) < 1024) return false;      /* maybe the sprite table: control() looks */
     md.latch = (v & 3) << 14;
     md.addr = md.latch | (v >> 16 & 0x3FFF);
     md.code = v >> 30 | (v >> 2 & 0x3C);        /* never a DMA, those aren't queued */
@@ -674,7 +691,7 @@ void md_frame(uint16_t pads) {
 #ifdef JIT68
     extern uint32_t jit68_frame; jit68_frame = 0;
 #endif
-    md.lines_done = md_bands = band_from = 0;
+    md.lines_done = md_bands = band_from = md_table_to = 0;
     lists_next();
     if (md.hcount == 0) { md.hint = true; irq(); }
     md.before_vint = true;

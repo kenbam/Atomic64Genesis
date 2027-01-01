@@ -62,6 +62,8 @@ typedef struct { uint16_t color[64]; uint8_t reg[20]; int to; } band_t;
 extern band_t md_band[BANDS];
 extern int md_bands;
 extern bool md_cut;             /* the 68000's run ends here, before its time */
+extern uint16_t md_table[320];     /* the sprite table that the lines before md_table_to had, if the game wrote another in the middle of the picture */
+extern int md_table_to;
 extern uint16_t md_columns[40];    /* the vertical scroll of each column at the end of the picture: plane A, plane B */
 
 /* The 68000, one version for each machine */

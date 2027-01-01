@@ -399,23 +399,20 @@ static void plane(const uint8_t *reg, int k, int w, int h, int x0, int x1, int y
 /* Goes through the chain once and finds the lines on which each sprite is seen. A line shows 20 sprites and 320 pixels, 16 and 256 in
    the narrow mode. A sprite at 0 hides the later ones on its lines, if one that is not at 0 came before. The sprite that crosses the
    limit of pixels is drawn whole here. */
-static struct { uint8_t at; bool depth; uint32_t lines; } chain[80];
+static struct { uint8_t at; bool depth; uint32_t lines; } chain[160];
 static int chained, veiled;
-static const uint16_t *sprite_table(void) { return (const uint16_t *)(md.vram + ((md.reg[5] & (md.reg[12] & 1 ? 0x7E : 0x7F)) << 9)); }
-static void find_sprites(void) {
+static const uint16_t *table;            /* the sprite table. After a change in the middle of the picture a copy: the 80 from before, then the others */
+static uint32_t line[224];
+static void chain_of(int link, int y0, int y1) {
     enum { ONE = 1 << 10, COUNT = 31 << 10, HIDE = 1 << 15, SEEN = 1 << 16 };
-    static uint32_t line[224];
     bool wide = md.reg[12] & 1;
-    int most = wide ? 80 : 64, link = 0, pixels = wide ? 320 : 256;
+    int first = link, most = wide ? 80 : 64, pixels = wide ? 320 : 256;
     uint32_t count = (wide ? 20 : 16) * ONE;
-    const uint16_t *t = sprite_table();
-    memset(line, 0, sizeof line);
-    chained = 0;
     for (int i = 0; i < most; i++) {
-        const uint16_t *s = t + 4 * link;
+        const uint16_t *s = table + 4 * link;
         int y = (s[0] & 0x1FF) - 128, h = 8 * ((s[1] >> 8 & 3) + 1), x = s[3] & 0x1FF, w = 8 * ((s[1] >> 10 & 3) + 1);
         uint32_t seen = 0;
-        for (int l = y < 0 ? -y : 0; l < h && y + l < 224; l++) {
+        for (int l = y < y0 ? y0 - y : 0; l < h && y + l < y1; l++) {
             uint32_t v = line[y + l];
             if ((v & COUNT) >= count || (v & 1023) >= pixels) continue;
             if (!x && v & SEEN) v |= HIDE;
@@ -426,7 +423,20 @@ static void find_sprites(void) {
         if (seen && x + w > 128 && x < 128 + (wide ? 320 : 256)) chain[chained].at = link, chain[chained].depth = false, chain[chained++].lines = seen;
         link = s[1] & 0x7F;
         if (!link || link >= most) break;
+        link += first;
     }
+}
+static void find_sprites(void) {
+    static uint16_t both_tables[640];
+    table = (const uint16_t *)(md.vram + ((md.reg[5] & (md.reg[12] & 1 ? 0x7E : 0x7F)) << 9));
+    memset(line, 0, sizeof line);
+    chained = 0;
+    if (md_table_to) {
+        memcpy(both_tables, md_table, sizeof md_table); memcpy(both_tables + 320, table, sizeof md_table);
+        table = both_tables;
+        chain_of(0, 0, md_table_to); chain_of(80, md_table_to, 224);
+    } else chain_of(0, 0, 224);
+    const uint16_t *t = table;
     /* The front sprite hides the ones behind it even without priority over the planes. It then leaves its depth for them */
     veiled = 0;
     for (int j = 1; j < chained; j++) {
@@ -445,7 +455,7 @@ static void find_sprites(void) {
 /* Far depth where a sprite may be hidden, still in fill mode */
 static void depths(uint32_t picture) {
     if (!veiled) return;
-    const uint16_t *t = sprite_table();
+    const uint16_t *t = table;
     CMD(0x27, 0, 0);
     CMD(0x3F, 2 << 19 | 319, phys(depth));
     CMD(0x37, 0, 0xFFFCFFFC);
@@ -493,7 +503,7 @@ enum { HALF = 0x80, THIRD = 0x55 };
    is behind them. In sprites without priority they do that in `shade`. Those with priority make it darker or lighter at once */
 static void sprites(int y0, int y1, bool prio, bool shading) {
     bool deep = false;
-    const uint16_t *t = sprite_table();
+    const uint16_t *t = table;
     for (int n = chained; n--; ) {
         const uint16_t *s = t + 4 * chain[n].at;
         uint32_t e = s[2];
