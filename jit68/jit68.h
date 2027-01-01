@@ -19,7 +19,7 @@ extern uint32_t jit68_ticks, jit68_longest, jit68_frame;        /* spent on tran
 extern uint32_t jit68_calls;     /* how often the core found no block in the table */
 extern const uint8_t *jit68_program;    /* the lab's program at JIT68_TEST */
 void jit68_init(void);
-uint8_t *jit68_lend(uint32_t bytes);     /* the end of the room for code, for something else from now on */
+uint8_t *jit68_lend(uint32_t bytes);     /* the end of the room for code, for something else until the next call. Only between two frames */
 void jit68_more(uint8_t *from, uint8_t *to);            /* use this memory for the code instead, if it is larger */
 bool jit68_wait(uint32_t pc);           /* a loop that waits for a variable to change begins here; m64k skips its turns */
 bool jit68_inside(uint32_t at);         /* is this an address in translated code? */

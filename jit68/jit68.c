@@ -1262,8 +1262,8 @@ jit68_poll jit68_polls(uint32_t at, const uint32_t *aregs) {
 static uint32_t *room = code, *room_end = code + sizeof code / 4;
 bool jit68_inside(uint32_t a) { return a >= (uint32_t)room && a < (uint32_t)room_end; }
 uint8_t *jit68_lend(uint32_t bytes) {
-    room_end = code + (sizeof code - bytes) / 4;
-    jit68_init();
+    jit68.end = room_end = code + (sizeof code - bytes) / 4;
+    jit_clear(&jit68);
     return (uint8_t *)room_end;
 }
 void jit68_more(uint8_t *from, uint8_t *to) {
