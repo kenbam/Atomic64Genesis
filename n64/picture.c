@@ -36,7 +36,7 @@ static bool narrow[3];                  /* 256 pixels wide: a Genesis shows them
 static uint64_t *p;
 static uint16_t depth[320 * 240] __attribute__((aligned(64)));     /* only for sprites with priority behind one without */
 /* Shadow and highlight: SHADED where the picture gets dark, LIT where a cell has priority, even in its clear pixels */
-enum { LIT = 0x2000, EDGE = 0x5000, SHADED = 0x7FFF };
+enum { LIT = 0x2000, EDGE = 0x5000, SHADED = 0x7FFF, LIT_Z = 0x1000 /* as it is in the memory */ };
 static uint16_t cells_with_priority[128] __attribute__((aligned(16)));      /* a table of colors: clear without priority */
 static uint16_t operators[2][BANDS][48] __attribute__((aligned(16)));       /* for sprites: palette 3 without colors 14 and 15, only 15, only 14 */
 static bool masking;                    /* the planes go into `shade`, in the mode with depth */
@@ -542,21 +542,21 @@ static void sprites(int y0, int y1, bool prio, bool shading) {
 }
 
 /* The planes on the lines y0 to y1, which have these registers */
-static void behind(const uint8_t *reg, int y0, int y1, bool prio) {
+static void behind(const uint8_t *reg, int y0, int y1, bool prio, void (*layer)(const uint8_t *, int, int, int, int, int, int, int, bool)) {
     static const uint8_t sizes[4] = {32, 64, 64, 128};
     int w = 8 * sizes[md.reg[16] & 3], h = 8 * sizes[md.reg[16] >> 4 & 3], ww = md.reg[12] & 1 ? 512 : 256, shown = md.reg[12] & 1 ? 320 : 256;
-    plane(reg, 1, w, h, 0, shown, y0, y1, prio);
+    layer(reg, 1, w, h, 0, shown, y0, y1, prio);
     /* The window takes the place of plane A: whole lines, and beside them whole columns */
     int wy = (reg[18] & 31) * 8, wx = (reg[17] & 31) * 16;
     if (wy < y0) wy = y0;
     if (wy > y1) wy = y1;
     if (wx > shown) wx = shown;
     int full0 = reg[18] & 0x80 ? wy : y0, full1 = reg[18] & 0x80 ? y1 : wy, rest0 = reg[18] & 0x80 ? y0 : wy, rest1 = reg[18] & 0x80 ? wy : y1;
-    if (full0 < full1) plane(reg, 2, ww, 256, 0, shown, full0, full1, prio);
+    if (full0 < full1) layer(reg, 2, ww, 256, 0, shown, full0, full1, prio);
     if (rest0 < rest1) {
         int a0 = reg[17] & 0x80 ? 0 : wx, a1 = reg[17] & 0x80 ? wx : shown, b0 = reg[17] & 0x80 ? wx : 0, b1 = reg[17] & 0x80 ? shown : wx;
-        if (a0 < a1) plane(reg, 0, w, h, a0, a1, rest0, rest1, prio);
-        if (b0 < b1) plane(reg, 2, ww, 256, b0, b1, rest0, rest1, prio);
+        if (a0 < a1) layer(reg, 0, w, h, a0, a1, rest0, rest1, prio);
+        if (b0 < b1) layer(reg, 2, ww, 256, b0, b1, rest0, rest1, prio);
     }
 }
 static bool shades(const uint8_t *reg) { return reg[12] & 8 && reg[1] & 0x40; }
@@ -565,10 +565,36 @@ static void both(const uint8_t *reg, int band, int y0, int y1, bool prio) {
     if (shades(reg)) load_operators(band);
     CMD(0x39, 0, 1);
     mode(SOM_CYCLE_COPY | SOM_TLUT_RGBA16 | SOM_ALPHACOMPARE_THRESHOLD);
-    behind(reg, y0, y1, prio);
+    behind(reg, y0, y1, prio, plane);
     mode(SPRITE_MODE);
     COMBINE(DRAWN);
     sprites(y0, y1, prio, shades(reg));
+}
+static void fill(int x0, int x1, int y0, int y1) { if (!FULL) CMD(0x36, (x1 - 1) << 14 | (y1 + 7) << 2, x0 << 14 | (y0 + 8) << 2); }
+/* In fill mode: the cells of a plane that have priority. The same way through the plane as plane() */
+static __attribute__((noinline)) void light(const uint8_t *reg, int k, int w, int h, int x0, int x1, int y0, int y1, bool prio) {
+    (void)prio;
+    if (k < 2 && reg[11] & 4 && uneven(reg, k, y0, y1)) return;      /* uneven_plane() */
+    const int at = k < 2 ? kept_as(reg, k) : k, all = w / 8;
+    for (int y = y0, n, from = y0; y < y1; y += n) {        /* whole lines wait from `from` on */
+        const int v = k == 2 ? y : (y + md.line_vs[y][k]) & (h - 1), s = k == 2 ? 0 : -across(reg, k, y) & (w - 1), row = v >> 3;
+        for (n = 1; y + n < y1 && (v + n) >> 3 == row && (k == 2 || (((y + n + md.line_vs[y + n][k]) & (h - 1)) == v + n && (-across(reg, k, y + n) & (w - 1)) == s)); n++) {}
+        const int lit = high[at][row];
+        if (lit == all) { if (y + n == y1) fill(x0, x1, from, y1); continue; }
+        if (from < y) fill(x0, x1, from, y);
+        from = y + n;
+        if (!lit) continue;
+        const uint16_t *e = seen[at] + row * all;
+        for (int x = x0, c = (x0 + s) >> 3, next = x0 + 8 - ((x0 + s) & 7), since = -1; ; x = next, next += 8, c++) {
+            const bool on = x < x1 && e[c & (all - 1)] >> 15;
+            if (on && since < 0) since = x;
+            if (!on && since >= 0) { fill(since, x, y, y + n); since = -1; }
+            if (x >= x1) break;
+        }
+    }
+}
+static void uneven_plane(const uint8_t *reg, int k, int w, int h, int x0, int x1, int y0, int y1, bool prio) {
+    if (k < 2 && uneven(reg, k, y0, y1)) plane(reg, k, w, h, x0, x1, y0, y1, prio);
 }
 /* Before anything else is in the picture: where these lines get dark. What it draws into the picture is covered later */
 static __attribute__((noinline)) void mask(const uint8_t *reg, int band, int y0, int y1, uint32_t picture) {
@@ -576,7 +602,10 @@ static __attribute__((noinline)) void mask(const uint8_t *reg, int band, int y0,
     CMD(0x3F, 2 << 19 | 319, phys(shade));
     mode(SOM_CYCLE_FILL);
     CMD(0x37, 0, 0xFFFCFFFC);
-    CMD(0x36, 319 << 14 | (y1 + 7) << 2, (y0 + 8) << 2);
+    fill(0, 320, y0, y1);
+    CMD(0x27, 0, 0);
+    CMD(0x37, 0, LIT_Z << 16 | LIT_Z);
+    behind(reg, y0, y1, true, light);
     CMD(0x27, 0, 0);
     CMD(0x3F, 2 << 19 | 319, picture);
     CMD(0x3E, 0, phys(shade));
@@ -590,7 +619,7 @@ static __attribute__((noinline)) void mask(const uint8_t *reg, int band, int y0,
     COMBINE(DRAWN);
     CMD(0x2E, 0, (uint32_t)LIT << 16);
     masking = true;
-    behind(reg, y0, y1, true);
+    if (reg[11] & 4) behind(reg, y0, y1, true, uneven_plane);
     sprites(y0, y1, false, true);
     masking = false;
 }

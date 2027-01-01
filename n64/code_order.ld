@@ -143,7 +143,6 @@
 . = ALIGN(32); */cpu68.o(.text.cpu68_irq) /* at 0x8001F420 */
 . = ALIGN(32); */md.o(.text.md_change) /* at 0x8001F460 */
 . = ALIGN(32); */picture.o(.text.plane) /* at 0x8001F640 */
-. = ALIGN(32); */jit.o(.text.jit_begin) /* at 0x8001FA60 */
 . = ALIGN(32); */ring.o(.text.ring_run) /* at 0x8001FA80 */
 . = ALIGN(32); */picture.o(.text.find_maps) /* at 0x8001FB60 */
 . = ALIGN(32); */md.o(.text.dma_time) /* at 0x80020A80 */
@@ -164,7 +163,6 @@
 . = ALIGN(32); */cpu68.o(.text.cpu68_time) /* at 0x800233A0 */
 . = ALIGN(32); */md.o(.text.z_write) /* at 0x80023420 */
 . = ALIGN(32); */jit68.o(.text.spot) /* at 0x800235E0 */
-. = ALIGN(32); */picture.o(.text.mask) /* at 0x800236A0 */
 . = ALIGN(32); */z80jit.o(.text.z80jit_make_tied) /* at 0x800238A0 */
 . = ALIGN(32); */trap.o(.text.trap_general) /* at 0x80023940 */
 . = ALIGN(32); */sound_out.o(.text.sound_end) /* at 0x80023AE0 */
@@ -179,7 +177,9 @@
 . = ALIGN(32); */picture.o(.text.find_sight) /* at 0x80029100 */
 . = ALIGN(32); */picture.o(.text.draw_owed) /* at 0x800296C0 */
 . = ALIGN(32); */picture.o(.text.columns) /* at 0x80029D00 */
-. = ALIGN(32); */picture.o(.text.uneven) /* at 0x8002A320 */
+. = ALIGN(32); */picture.o(.text.uneven) /* at 0x8002A380 */
+. = ALIGN(32); */jit.o(.text.jit_begin) /* at 0x8002A4E0 */
+. = ALIGN(32); */picture.o(.text.mask) /* at 0x8002A500 */
 . = ALIGN(32); */md.o(.text.map_bank) /* at 0x8002AA00 */
 . = ALIGN(32); */md.o(.text.late_change) /* at 0x8002B1A0 */
 . = ALIGN(32); */md.o(.text.late_data) /* at 0x8002B280 */
