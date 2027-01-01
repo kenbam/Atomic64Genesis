@@ -10,6 +10,7 @@
 md_t md __attribute__((aligned(8192)));
 #ifdef N64
 _Static_assert(offsetof(md_t, reg) == 0x2700 && offsetof(md_t, frame_at) == 0x2724 && offsetof(md_t, rmap) == 0x2E00 && offsetof(md_t, wmap) == 0x4760, "see md.h");
+_Static_assert(offsetof(md_t, z) == 0x2748 && offsetof(md_t, rheld) == 0x4B60 && offsetof(md_t, bank) == 0x58E0 && offsetof(md_t, mapped) == 0x58E4 && offsetof(md_t, held) == 0x58EC, "see z80jit_asm.S");
 #endif
 bool md_mix;
 

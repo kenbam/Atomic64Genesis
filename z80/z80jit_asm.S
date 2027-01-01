@@ -182,6 +182,12 @@ z80jit_read_c:
     b     jit_leave
      subu rCYC, rCYC, t1
 
+#ifdef FASTTRAP
+#define MDZ 0x2748                      /* offsetof(md_t, z), which rZ points to */
+#define MDZ_RMAP (0x2E00 - MDZ)
+#define MDZ_RHELD (0x4B60 - MDZ)
+#define MDZ_BANK (0x58E0 - MDZ)
+#endif
 # Write t1 to Z80 address t0.
     .globl z80jit_write
 z80jit_write:
@@ -195,7 +201,7 @@ z80jit_write:
     jr    ra
      sb   t1, 0(a1)
 1:  sltiu a1, t0, 2 * Z80JIT_SIZE       # memory with code nearby?
-    beqz  a1, z80jit_write_c
+    beqz  a1, z80jit_write_out
      srl  a1, t0, 8
     sll   a1, a1, 2
     addu  a1, a1, rRMAP
@@ -213,7 +219,10 @@ z80jit_write:
     sb    t1, 0(a1)
 2:  jr    ra
      nop
-    .globl z80jit_write_c
+#ifndef FASTTRAP
+    .globl z80jit_write_out
+z80jit_write_out:
+#endif
 z80jit_write_c:
     sw    ra, FR(F_WR+0)
     sw    rFB, FR(F_WR+4)
@@ -246,6 +255,36 @@ z80jit_write_c:
     sw    t0, %gp_rel(n64z80_cbase)(gp)
     b     jit_leave
      move rCYC, zero
+#ifdef FASTTRAP
+# One bit of the cartridge's bank, as in z_write(). Games send nine in a row, some of them for every line of the picture
+    .section .text.z80jit_write_out, "ax"
+    .globl z80jit_write_out
+z80jit_write_out:                       # an address without memory
+    srl   t9, t0, 8
+    xori  t9, t9, 0x60
+    beqz  t9, 2f
+     lw   t2, MDZ_BANK(rZ)
+    j     z80jit_write_c
+     nop
+2:  sll   t1, t1, 23
+    lui   t9, 0x80
+    and   t1, t1, t9
+    srl   t2, t2, 1
+    or    t2, t2, t1
+    lui   t9, 0xFF
+    ori   t9, t9, 0x8000
+    and   t2, t2, t9
+    lw    t1, MDZ_BANK+4(rZ)            # mapped
+    lbu   t9, MDZ_BANK+12(rZ)           # held
+    sw    t2, MDZ_BANK(rZ)
+    xor   t1, t1, t2
+    or    t1, t1, t9
+    bnez  t1, 1f
+     addiu rRMAP, rZ, MDZ_RHELD
+    addiu rRMAP, rZ, MDZ_RMAP
+1:  jr    ra
+     sw   rRMAP, N64Z80_OFF_RMAP(rZ)
+#endif
     COLD
 # Leave a block in the middle: ra says where. The rest of the state comes from its note.
 jit_leave:

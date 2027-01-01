@@ -26,7 +26,7 @@ extern const uint8_t n64z80_sz53p[256];
 extern char _gp[];
 extern const uint32_t z80jit_flags[];
 extern void z80jit_go(void), z80jit_interp(void), z80jit_tie(void), z80jit_wait(void), z80jit_read(void), z80jit_read_c(void), z80jit_write(void),
-    z80jit_write_c(void), z80jit_push(void), z80jit_adc(void), z80jit_sbc(void), z80jit_exx(void), z80jit_exaf(void);
+    z80jit_write_out(void), z80jit_push(void), z80jit_adc(void), z80jit_sbc(void), z80jit_exx(void), z80jit_exaf(void);
 
 uint8_t z80jit_kinds[Z80JIT_SIZE];
 jit_t z80jit;
@@ -251,7 +251,7 @@ static void write_at(const ins *i, int a, int fix, int v, int rest) {
     if (fix >= 0 && fix < 0x4000 && wmap[fix >> 8]) { SB(v, AT_RAM(fix), Z); stores |= 1u << (fix >> 8 & 31); return; }
     if (v != T1) MOVE(T1, v);
     if (fix >= 0) li(T0, fix); else if (a != T0) MOVE(T0, a);
-    uint32_t *c = JAL(fix >= 0x4000 && !wmap[fix >> 8] ? z80jit_write_c : z80jit_write);
+    uint32_t *c = JAL(fix >= 0x4000 && !wmap[fix >> 8] ? z80jit_write_out : z80jit_write);
     or_nop(cyc - rest);
     cyc = rest;
     site(c, i->next, rest, num + i->r, false);

@@ -27,6 +27,7 @@
 . = ALIGN(32); */jit68.o(.text.jit68_make) /* at 0x800031E0 */
 . = ALIGN(32); */md.o(.text.fm_quiet) /* at 0x800032E0 */
 . = ALIGN(32); */z80jit.o(.text.z80jit_changed) /* at 0x80003380 */
+. = ALIGN(32); */n64z80_asm.o(.text.z80jit_write_out) /* at 0x80003500 */
 . += 128;
 . = ALIGN(32); */libc.a:libc_a-memset.o(.text) /* at 0x800037C0 */
 . = ALIGN(32); */z80jit.o(.text.z80jit_make) /* at 0x800038E0 */
