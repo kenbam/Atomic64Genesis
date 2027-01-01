@@ -342,15 +342,45 @@ z80jit_push:
     lw    t0, 0(t0)
     andi  t2, t1, 0xFF
     xori  t2, t2, 0xFF
-    beqz  t2, jit_leave
+    beqz  t2, 1f
      addu t9, t0, t1
-    beqz  t0, jit_leave
+    beqz  t0, 1f
      srl  t2, t4, 8
     move  rSP, t1
     sb    t4, 0(t9)
     jr    ra
      sb   t2, 1(t9)
+1:  j     push_near
+     nop
 
+    .section .text.z80jit_push_near, "ax"
+push_near:
+    srl   t0, t1, 14                    # a page with code: Streets of Rage 3 has its stack there
+    bnez  t0, 1f
+     andi t0, t1, Z80JIT_SIZE - 1
+    sltiu t2, t0, Z80JIT_SIZE - 1
+    beqz  t2, 1f
+     lw   t9, %gp_rel(z80jit_kind)(gp)
+    addu  t9, t9, t0
+    lbu   t2, 0(t9)
+    lbu   t9, 1(t9)
+    or    t2, t2, t9
+    sltiu t2, t2, 2
+    beqz  t2, 1f
+     srl  t0, t1, 8
+    sll   t0, t0, 2
+    addu  t0, t0, rRMAP
+    lw    t9, 0(t0)
+    addu  t9, t9, t1
+    move  rSP, t1
+    srl   t2, t4, 8
+    sb    t4, 0(t9)
+    jr    ra
+     sb   t2, 1(t9)
+1:  j     jit_leave
+     nop
+
+    HOT
 # Work out F from the open operands. The order is that of the kinds in z80jit.c.
     .globl z80jit_flags
     .section .rodata
