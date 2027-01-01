@@ -177,8 +177,9 @@
 . = ALIGN(32); */jit68.o(.text.sum) /* at 0x800243C0 */
 . = ALIGN(32); */jit68.o(.text.translate) /* at 0x80024700 */
 . = ALIGN(32); */picture.o(.text.find_sight) /* at 0x80029100 */
-. = ALIGN(32); */picture.o(.text.draw_owed) /* at 0x80029620 */
+. = ALIGN(32); */picture.o(.text.draw_owed) /* at 0x800296C0 */
 . = ALIGN(32); */picture.o(.text.columns) /* at 0x80029D00 */
+. = ALIGN(32); */picture.o(.text.uneven) /* at 0x8002A320 */
 . = ALIGN(32); */md.o(.text.map_bank) /* at 0x8002AA00 */
 . = ALIGN(32); */md.o(.text.late_change) /* at 0x8002B1A0 */
 . = ALIGN(32); */md.o(.text.late_data) /* at 0x8002B280 */

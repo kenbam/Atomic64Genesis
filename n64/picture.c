@@ -181,6 +181,17 @@ static void owe_all(int k, int n) {
     for (int i = 0; i < CELLS / 32; i++) { owed_n -= __builtin_popcount(owed[k][i]); owed[k][i] = 32 * i < n ? ~0u : 0; }
     owed_n += n;
 }
+static uint32_t across(const uint8_t *reg, int k, int l) {
+    int kind = reg[11] & 3;
+    return *(uint16_t *)(md.vram + ((reg[13] & 0x3F) << 10) + (kind == 3 ? 4 * l : kind == 2 ? 4 * (l & ~7) : 0) + 2 * k);
+}
+/* False: each column has a scroll of its own, but all have the same. Then a plane can be drawn as a whole, which is many times faster */
+static __attribute__((noinline)) bool uneven(const uint8_t *reg, int k, int y0, int y1) {
+    const uint32_t v = md_columns[k], edge = md.reg[12] & 1 ? md_columns[38] & md_columns[39] : 0;
+    for (int i = 2 + k; i < (md.reg[12] & 1 ? 40 : 32); i += 2) if (md_columns[i] != v) return true;
+    if (edge != v) for (int y = y0; y < y1; y++) if (across(reg, k, y) & 15) return true;        /* the part of a column at the left edge, see columns() */
+    return false;
+}
 /* The same way through the picture as behind() and plane(). Lines with the same scroll are one step */
 static __attribute__((noinline)) void find_sight(void) {
     static const uint8_t sizes[4] = {32, 64, 64, 128};
@@ -192,14 +203,15 @@ static __attribute__((noinline)) void find_sight(void) {
         end = b < md_bands ? md_band[b].to : 224;
         if (!(g[1] & 0x40)) continue;
         uint32_t *rows[2] = {sight[kept_as(g, 0)], sight[kept_as(g, 1)]};
-        if (g[11] & 4) { memset(rows[0], 0xFF, sizeof sight[0]); memset(rows[1], 0xFF, sizeof sight[0]); }      /* each column has its own scroll */
-        else {
+        bool all_of[2] = {false, false};
+        if (g[11] & 4) for (int k = 0; k < 2; k++) if (uneven(g, k, from, end)) { all_of[k] = true; memset(rows[k], 0xFF, sizeof sight[0]); }
+        if (!all_of[0] || !all_of[1]) {
             static const uint8_t each[4] = {0, 0, 0xF8, 0xFF};      /* the lines that have a scroll of their own, see across() */
             const uint32_t *table = (const uint32_t *)(md.vram + ((g[13] & 0x3F) << 10)), which = each[g[11] & 3];
             for (int l = from, to; l < end; l = to) {
                 const uint32_t v = up[l], s = table[l & which];
                 for (to = l + 1; to < end && up[to] == v && table[to & which] == s; to++) {}
-                for (int k = 0; k < 2; k++) {
+                for (int k = 0; k < 2; k++) if (!all_of[k]) {
                     const uint32_t left = (-(k ? s & 0xFFFF : s >> 16) >> 5) & (n - 1), y = l + (k ? v & 0xFFFF : v >> 16);
                     const uint32_t seen_ = n == 8 ? all : (0x7FF << left | 0x3FF >> (n - 1 - left)) & all;
                     for (uint32_t r = y >> 3; r <= (y + to - l - 1) >> 3; r++) rows[k][r & (h - 1)] |= seen_;
@@ -314,12 +326,9 @@ static void part(int x0, int x1, int y0, int y1, int s, int t) {
     CMD(0x24, (x1 - last) << 14 | (y1 - last + 8) << 2, x0 << 14 | (y0 + 8) << 2);
     *p++ = (uint64_t)((uint32_t)s << 21 | (uint32_t)(t << 5 & 0xFFFF)) << 32 | (masking ? 1 : 4) << 26 | 1 << 10;
 }
-static uint32_t across(const uint8_t *reg, int k, int l) {
-    int kind = reg[11] & 3;
-    return *(uint16_t *)(md.vram + ((reg[13] & 0x3F) << 10) + (kind == 3 ? 4 * l : kind == 2 ? 4 * (l & ~7) : 0) + 2 * k);
-}
-/* Every 16 pixels have a vertical scroll of their own. False: the lines differ too much for a list this long */
+/* Every 16 pixels have a vertical scroll of their own. False: all have the same, or the lines differ too much for a list this long */
 static __attribute__((noinline)) bool columns(const uint8_t *reg, int k, int w, int h, int x0, int x1, int y0, int y1, bool prio) {
+    if (!uneven(reg, k, y0, y1)) return false;
     const int at = kept_as(reg, k);
     int runs = 1;
     for (int y = y0 + 1; y < y1; y++) runs += across(reg, k, y) != across(reg, k, y - 1);
