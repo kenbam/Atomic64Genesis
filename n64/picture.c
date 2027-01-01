@@ -1,5 +1,5 @@
 /* The two planes and the window are kept as whole pictures, one byte a pixel: priority, palette and color. Only cells whose entry or tile
-   changed are drawn again. The RDP copies them line by line in its fast mode, four lines a load. It goes over them twice: with a table of
+   changed are drawn again, when they can be seen. The RDP copies them line by line in its fast mode, four lines a load. It goes over them twice: with a table of
    colors in which everything with priority is clear, and with the opposite. Sprites are loaded straight from the video memory, whose
    tiles have the N64's own format of four bits a pixel. */
 #include <rdk.h>
@@ -22,6 +22,10 @@ static struct { uint16_t next, prev; } user[PLANES * CELLS];
 static int width[PLANES], cells_in[PLANES];
 static uint8_t high[PLANES][128];       /* cells with priority in each row */
 static uint32_t base[PLANES], shape;
+static uint32_t owed[PLANES][CELLS / 32];       /* a bit for each cell that changed since it was drawn: that waits until it can be seen */
+static int owed_n;
+enum { FEW = 250, SPARE = 100 };        /* so many are drawn without asking: that is less work */
+static uint32_t sight[PLANES][128];     /* for each row what can be seen of it, a bit for four cells */
 static uint16_t frame[3][320 * 240] __attribute__((aligned(64)));
 static uint16_t tlut[2][BANDS][192] __attribute__((aligned(16)));      /* 64 clear colors, those of the band, 64 clear ones */
 static uint64_t list[16384] __attribute__((aligned(64)));      /* a new one begins when the RDP is done with the last */
@@ -169,6 +173,70 @@ static __attribute__((noinline)) void find_maps(uint32_t to[PLANES]) {
         if (m != to[0] && m != to[1]) { to[2] = m | THIRD_MAP; return; }
     }
 }
+static inline void owe(int k, int c) {
+    uint32_t *o = &owed[k][c >> 5], bit = 1u << (c & 31);
+    if (!(*o & bit)) { *o |= bit; owed_n++; }
+}
+static void owe_all(int k, int n) {
+    for (int i = 0; i < CELLS / 32; i++) { owed_n -= __builtin_popcount(owed[k][i]); owed[k][i] = 32 * i < n ? ~0u : 0; }
+    owed_n += n;
+}
+/* The same way through the picture as behind() and plane(). Lines with the same scroll are one step */
+static __attribute__((noinline)) void find_sight(void) {
+    static const uint8_t sizes[4] = {32, 64, 64, 128};
+    const uint32_t n = sizes[md.reg[16] & 3] / 4, h = sizes[md.reg[16] >> 4 & 3], all = n == 32 ? ~0u : (1u << n) - 1;
+    const uint32_t *up = (const uint32_t *)md.line_vs;
+    memset(sight, 0, sizeof sight);
+    for (int b = 0, from = 0, end; b <= md_bands; b++, from = end) {
+        const uint8_t *g = band_regs(b);
+        end = b < md_bands ? md_band[b].to : 224;
+        if (!(g[1] & 0x40)) continue;
+        uint32_t *rows[2] = {sight[kept_as(g, 0)], sight[kept_as(g, 1)]};
+        if (g[11] & 4) { memset(rows[0], 0xFF, sizeof sight[0]); memset(rows[1], 0xFF, sizeof sight[0]); }      /* each column has its own scroll */
+        else {
+            static const uint8_t each[4] = {0, 0, 0xF8, 0xFF};      /* the lines that have a scroll of their own, see across() */
+            const uint32_t *table = (const uint32_t *)(md.vram + ((g[13] & 0x3F) << 10)), which = each[g[11] & 3];
+            for (int l = from, to; l < end; l = to) {
+                const uint32_t v = up[l], s = table[l & which];
+                for (to = l + 1; to < end && up[to] == v && table[to & which] == s; to++) {}
+                for (int k = 0; k < 2; k++) {
+                    const uint32_t left = (-(k ? s & 0xFFFF : s >> 16) >> 5) & (n - 1), y = l + (k ? v & 0xFFFF : v >> 16);
+                    const uint32_t seen_ = n == 8 ? all : (0x7FF << left | 0x3FF >> (n - 1 - left)) & all;
+                    for (uint32_t r = y >> 3; r <= (y + to - l - 1) >> 3; r++) rows[k][r & (h - 1)] |= seen_;
+                }
+            }
+        }
+        if (base[2] & THIRD_MAP || base[2] == 1) continue;
+        int y = (g[18] & 31) * 8, y0 = from, y1 = end;
+        if (y < y0) y = y0;
+        if (y > y1) y = y1;
+        if (!(g[17] & 0x9F)) { if (g[18] & 0x80) y0 = y; else y1 = y; }     /* no columns beside the whole lines */
+        for (int r = y0 >> 3; y0 < y1 && r <= (y1 - 1) >> 3; r++) sight[2][r] = ~0u;
+    }
+}
+static inline void draw_word(int k, int i, uint32_t some) {
+    owed[k][i] &= ~some;
+    for (; some; some &= some - 1, owed_n--) { const int c = 32 * i + __builtin_ctz(some); draw(k, c, seen[k][c]); }
+}
+static __attribute__((noinline)) void draw_owed(void) {
+    const bool few = owed_n <= FEW;
+    const int before = owed_n;
+    if (!few) find_sight();
+    for (int k = 0; k < PLANES && owed_n; k++) for (int i = 0, per = width[k] / 32, r = 0; i < cells_in[k] / 32; r++) {
+        uint32_t see = few ? ~0u : sight[k][r];
+        for (int e = i + per; i < e; i++, see >>= 8) {
+            if (!owed[k][i] || !(see & 0xFF)) continue;
+            uint32_t m = see & 0xFF;
+            m = (m | m << 12) & 0x000F000F;
+            m = (m | m << 6) & 0x03030303;
+            draw_word(k, i, owed[k][i] & ((m | m << 3) & 0x11111111) * 15);
+        }
+        busy();
+    }
+    /* With little to do some of the others are drawn as well, until nobody has to ask */
+    if (before - owed_n < FEW) for (int k = 0, n = owed_n - SPARE; k < PLANES && owed_n; k++)
+        for (int i = 0; i < cells_in[k] / 32 && owed_n > n; i++) if (owed[k][i]) draw_word(k, i, owed[k][i]);
+}
 static void planes(void) {
     static const uint8_t sizes[4] = {32, 64, 64, 128};
     uint32_t to[PLANES];
@@ -181,6 +249,7 @@ static void planes(void) {
     for (int k = 0; k < PLANES; k++) {
         if (to[k] == 1) {
             for (int c = 0; c < cells_in[k]; c++) leave(k * CELLS + c, seen[k][c] & 0x7FF);
+            if (cells_in[k]) owe_all(k, 0);
             cells_in[k] = 0; base[k] = 1;
             continue;
         }
@@ -196,9 +265,8 @@ static void planes(void) {
                 uint32_t e = seen[k][c] = map[c];
                 high[k][c / width[k]] += e >> 15;
                 enter(k * CELLS + c, e & 0x7FF);
-                if (!md.tile_new[e & 0x7FF]) draw(k, c, e);     /* the others come with their tile below */
-                if (!(c & 255)) busy();
             }
+            owe_all(k, cells_in[k]);
         } else for (int u = 0; u < cells_in[k] / 16; u++) {
             if (!md.tile_new[(to[k] >> 5) + u]) continue;
             for (int c = u * 16; c < u * 16 + 16; c++) {
@@ -207,7 +275,7 @@ static void planes(void) {
                 seen[k][c] = e;
                 high[k][c / width[k]] += (e >> 15) - (old >> 15);
                 if ((e ^ old) & 0x7FF) { leave(k * CELLS + c, old & 0x7FF); enter(k * CELLS + c, e & 0x7FF); }
-                if (!md.tile_new[e & 0x7FF]) draw(k, c, e);
+                owe(k, c);
             }
         }
     }
@@ -219,11 +287,11 @@ static void planes(void) {
         for (int t = i * 8; t < i * 8 + 8; t++) if (md.tile_new[t]) {
             data_cache_hit_writeback(md.vram + t * 32, 32);
             pic.tiles++;
-            for (uint32_t id = users[t]; id != NONE; id = user[id].next) draw(id / CELLS, id % CELLS, seen[id / CELLS][id % CELLS]);
+            for (uint32_t id = users[t]; id != NONE; id = user[id].next) owe(id / CELLS, id % CELLS);
         }
         news[i] = 0;
-        busy();
     }
+    if (owed_n) draw_owed();
 }
 
 static void mode(uint64_t bits) { CMD(0x27, 0, 0); *p++ = 0xEFull << 56 | bits; }
