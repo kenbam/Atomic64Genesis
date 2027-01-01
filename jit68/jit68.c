@@ -280,6 +280,11 @@ static int8_t own[SLOTS], where[24];
 static uint8_t bits[SLOTS];     /* how many of the low bits are right */
 static uint16_t used[SLOTS], now;
 static int32_t off[8];
+/* The empty delay slot of the newest way out. What is needed soon goes there: the next cycles, or a register's value */
+typedef struct { uint32_t *from, to; int16_t cyc; uint8_t r, size : 4, flags : 3, stop : 1; } way;     /* flags: those still to be made there, from register r */
+static way ways[3 * MOST + 4];
+static int way_n;
+static uint32_t *gap;
 static void forget(int n) { if (where[n] >= 0) own[(int)where[n]] = -1, where[n] = -1; }
 static int take(int n) {
     int s = where[n];
@@ -293,9 +298,18 @@ static int take(int n) {
     used[s] = now;
     return s;
 }
+static __attribute__((noinline)) void load_early(int r) {
+    if (gap != jit_at - 2 || (way_n && ways[way_n - 1].flags && ways[way_n - 1].r == r)) return;
+    *gap = *--jit_at;
+    gap = 0;
+}
 static int value(int n, int size) {
     int s = take(n);
-    if (bits[s] < size * 8) LW(slot[s], 4 * n, A0), bits[s] = 32;
+    if (bits[s] < size * 8) {
+        LW(slot[s], 4 * n, A0);
+        bits[s] = 32;
+        if (gap) load_early(slot[s]);
+    }
     return slot[s];
 }
 /* The register for a new value. It may be the one that holds the old value */
@@ -321,7 +335,17 @@ static void move_on(int n, int by) {
 /* ---- Cycles ---- */
 static int cyc, total;          /* not taken off yet; since the start of the block */
 static void charge(int n) { cyc += n; total += n; }
-static void sync(void) { if (cyc) ADDIU(A1, A1, -cyc), cyc = 0; }
+static void sync(void) {
+    if (!cyc) return;
+    uint32_t *w = ADDIU(A1, A1, -cyc);
+    if (gap && way_n) { *gap = *w; jit_at = w; ways[way_n - 1].cyc -= cyc; gap = 0; }
+    cyc = 0;
+}
+/* A way out of the block. Taken if the branch `b` is, whose delay slot comes next */
+static void leave(uint32_t *b, uint32_t to, int cycles, bool stop) {
+    gap = NOP();
+    ways[way_n++] = (way){b, to, cycles, stop};
+}
 
 static void number(int r, int32_t v) {
     if (v == (int16_t)v) ADDIU(r, ZERO, v);
@@ -391,7 +415,9 @@ static void store(int r, place p, int size, bool backwards) {
 /* ---- Flags: s6 N in bit 31 and N^V in bit 63; s7 not Z in the low half, C in bit 32; s8 X in bit 0 ---- */
 static int live;
 static bool clean;              /* the high half of s7 is empty */
+static uint8_t flags_r, flags_size;     /* what they were made from last */
 static void flags_of(int r, int size) {
+    flags_r = r; flags_size = size;
     int sh = 32 - 8 * size;
     if (live & NV) SLL(S6, r, sh);
     if (live & ZC) { if (live & NV) AND(S7, S6, V1); else SLL(S7, r, sh), AND(S7, S7, V1); clean = true; }
@@ -432,9 +458,6 @@ static uint32_t *branch(int cc) {
 }
 
 /* ---- Leaving ---- */
-typedef struct { uint32_t *from, to; int cyc; bool stop; } way;
-static way ways[3 * MOST + 4];
-static int way_n;
 static uint32_t from;           /* the block's own pc */
 static uint32_t *find(uint32_t pc) {
     for (int b = first[pc >> 1 & (PLACES - 1)]; b; b = more[b - 1]) if (blocks[b - 1].pc == pc) return blocks[b - 1].code;
@@ -555,7 +578,7 @@ static void one(const ins *i) {
         else if (i->what == NOT68) NOR(d, d, ZERO);
         else MOVE(d, ZERO);
         if (e->mode != DN) store(T6, p, size, false); else changed(e->reg, size);
-        if (i->what == CLR) { if (live & NV) MOVE(S6, ZERO); if (live & ZC) MOVE(S7, ZERO), clean = true; }
+        if (i->what == CLR) { flags_r = ZERO; flags_size = size; if (live & NV) MOVE(S6, ZERO); if (live & ZC) MOVE(S7, ZERO), clean = true; }
         else if (i->what == NOT68) flags_of(d, size);
         break;
     }
@@ -768,6 +791,10 @@ static void same_program(uint32_t start, uint32_t end) {
     mapped_pc(start); J(jit68_core); NOP();
     jit_here(yes);
 }
+/* The flags are made from its result alone. When the next instruction makes others, they are only needed where the block is left: made there then */
+static bool later(const ins *i) {
+    return i->what == MOVE68 || i->what == TST || i->what == AND68 || i->what == OR68 || i->what == EOR || i->what == NOT68 || i->what == CLR;
+}
 /* `careful`: asks after each instruction whether there is time for the next. For the end of a run, see jit68_careful() */
 static uint32_t *translate(uint32_t start, bool careful) {
     int n = 0, room = 0;
@@ -785,8 +812,10 @@ static uint32_t *translate(uint32_t start, bool careful) {
     int after = ALL;
     for (int k = n - 1; k >= 0; k--) {
         ins *i = &in[k];
-        if (i->chip || i->what == BCC || i->what == DBCC || i->ends) after = ALL;       /* it can be left there */
+        const bool can = i->chip || i->what == BCC || i->what == DBCC || i->ends;      /* it can be left there */
+        if (can && !later(i)) after = ALL;
         i->live = careful ? ALL : after;
+        if (can) after = ALL;
         after = (after & ~i->writes) | i->reads;
     }
     jit_begin(&jit68);
@@ -798,7 +827,7 @@ static uint32_t *translate(uint32_t start, bool careful) {
     if (in_ram(start)) same_program(start, in[n - 1].next);
     uint32_t *check = ADDIU(T0, A1, 0);
     uint32_t *late = BLEZ(T0);
-    NOP();
+    gap = NOP();
     int need = 0;
     for (int k = 0; k < n; k++) {
         const ins *i = &in[k];
@@ -806,15 +835,11 @@ static uint32_t *translate(uint32_t start, bool careful) {
         need = careful ? 0 : total; now++;
         if (careful && k) {
             ADDIU(T0, A1, -cyc);
-            uint32_t *b = BLEZ(T0);
-            NOP();
-            ways[way_n++] = (way){b, i->pc, cyc, true};
+            leave(BLEZ(T0), i->pc, cyc, true);
         }
         switch (i->what) {
         case BCC: {
-            uint32_t *b = branch(i->cc);
-            NOP();
-            ways[way_n++] = (way){b, i->to, cyc + 10};
+            leave(branch(i->cc), i->to, cyc + 10, false);
             charge(i->size == 1 ? 8 : 12);
             break;
         }
@@ -824,9 +849,7 @@ static uint32_t *translate(uint32_t start, bool careful) {
             int d = value(i->dst.reg, 2);
             ANDI(T0, d, 0xFFFF);
             ADDIU(d, d, -1); changed(i->dst.reg, 2);
-            uint32_t *b = BNE(T0, ZERO);
-            NOP();
-            ways[way_n++] = (way){b, i->to, cyc + 10};
+            leave(BNE(T0, ZERO), i->to, cyc + 10, false);
             if (!over) { charge(14); break; }
             /* The two ways on have different things in the registers, so both are ends */
             jump_to(i->next, cyc + 14, jit68_next);
@@ -860,9 +883,8 @@ static uint32_t *translate(uint32_t start, bool careful) {
         default: one(i);
         }
         if (i->chip) {          /* the access may have ended the run */
-            uint32_t *b = BLEZ(A1);
-            NOP();
-            ways[way_n++] = (way){b, i->next, cyc, true};
+            leave(BLEZ(A1), i->next, cyc, true);
+            if (later(i)) { way *w = &ways[way_n - 1]; w->flags = (NV | ZC) & ~i->live; w->r = flags_r; w->size = flags_size; }
         }
     }
     {
@@ -871,8 +893,10 @@ static uint32_t *translate(uint32_t start, bool careful) {
         else jump_to(pc, cyc, jit68_next);
     }
 stubs:
+    gap = 0;
     for (int k = 0; k < way_n; k++) {
         jit_here(ways[k].from);
+        if (ways[k].flags) { live = ways[k].flags; flags_of(ways[k].r, ways[k].size); }
         if (ways[k].stop) { mapped_pc(ways[k].to); J(main_loop_exit); ADDIU(A1, A1, -ways[k].cyc); }
         else jump_to(ways[k].to, ways[k].cyc, jit68_tie);
     }
