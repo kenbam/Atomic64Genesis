@@ -22,7 +22,7 @@ jit_t jit68;
 uint32_t jit68_ticks, jit68_longest, jit68_frame, jit68_calls;
 const uint8_t *jit68_program;
 extern uint32_t jit68_on;
-extern const char jit68_core[], jit68_look[], jit68_go[], jit68_tie[], jit68_next[], jit68_mul[], jit68_rte[], jit68_stale[], jit68_late[], main_loop_exit[];
+extern const char jit68_core[], jit68_look[], jit68_go[], jit68_tie[], jit68_next[], jit68_mul[], jit68_rte[], jit68_stale[], jit68_late[];
 extern uint32_t pc_diff;        /* the 68000's pc less the address m64k has for it */
 
 /* ---- The program ---- */
@@ -63,7 +63,7 @@ enum { DN, AN, AT_, PLUS, MINUS, D16, IDX, ABSW, ABSL, PC16, PCIDX, IMM, NONE };
 typedef struct { uint8_t mode, reg; uint16_t x; int32_t v; uint32_t live; } ea;        /* v: displacement, address or number; x: the extension word of an index;
                                                                                    live: where it is in the work RAM, if it has to be read there each time */
 enum { MOVE68, MOVEA, ADD, SUB, AND68, OR68, EOR, CMP, ADDA, SUBA, CMPA, NEG, NOT68, CLR, TST, MOVEQ, SWAP, EXT, EXG, LEA, PEA, NOP68, RTE, RTS, MUL,
-    BTST, BCHG, BCLR, BSET, ASL, ASR, LSL, LSR, ROL, ROR, TO_MEM, FROM_MEM, LINK, UNLK, BCC, DBCC, BRA, BSR, JMP, JSR };
+    BTST, BCHG, BCLR, BSET, TO_CCR, CCR_WITH, FROM_SR, TO_USP, FROM_USP, SCC, ADDX, SUBX, ASL, ASR, LSL, LSR, ROL, ROR, ROXL, ROXR, TO_MEM, FROM_MEM, LINK, UNLK, BCC, DBCC, BRA, BSR, JMP, JSR };
 enum { NV = 1, ZC = 2, X = 4, ALL = 7 };
 typedef struct {
     uint32_t pc, next, to;
@@ -119,9 +119,9 @@ static bool decode_one(ins *i, uint32_t pc) {
             if (op & 0x100) i->src = dn; else get_ea(&i->src, 7, 4, 1, &at);
             if (!get_ea(&i->dst, m, r, 1, &at) || i->dst.mode == IMM || (z && !can_write(&i->dst))) return false;
             i->size = m == DN ? 4 : 1;
-            if (z && m == DN && op & 0x100) return false;       /* its cycles depend on the bit */
             break;
         }
+        if ((op & 0xF1FF) == 0x3C && n < 6 && n != 2 && n != 3) { i->what = CCR_WITH; i->reads = i->writes = ALL; get_ea(&i->src, 7, 4, 1, &at); break; }
         if (!size || n == 7 || (op & 0x3F) == 0x3C) return false;
         i->what = (const uint8_t[]){OR68, AND68, SUB, ADD, 0, EOR, CMP}[n];
         get_ea(&i->src, 7, 4, size, &at);
@@ -167,6 +167,21 @@ static bool decode_one(ins *i, uint32_t pc) {
             break;
         }
         if (op - 0x4E71 <= 4 && op & 1) { i->what = NOP68 + (op >> 1 & 3); i->writes = 0; i->ends = op != 0x4E71; break; }
+        if ((op & 0xFFF0) == 0x4E60) {
+            i->what = op & 8 ? FROM_USP : TO_USP; i->writes = 0; i->reads = ALL;        /* left to m64k outside the supervisor mode */
+            *(op & 8 ? &i->dst : &i->src) = (ea){.mode = AN, .reg = r};
+            break;
+        }
+        if ((op & 0xFFC0) == 0x40C0) {
+            i->what = FROM_SR; i->size = 2; i->writes = 0; i->reads = ALL;
+            if (!get_ea(&i->dst, m, r, 2, &at) || m == AN || !can_write(&i->dst)) return false;
+            break;
+        }
+        if ((op & 0xFFC0) == 0x44C0) {
+            i->what = TO_CCR; i->size = 2; i->writes = ALL;
+            if (!get_ea(&i->src, m, r, 2, &at) || m == AN) return false;
+            break;
+        }
         if (!size) return false;
         switch (op >> 8 & 15) {
         case 2: i->what = CLR; break;
@@ -180,7 +195,11 @@ static bool decode_one(ins *i, uint32_t pc) {
     case 5:
         i->cc = op >> 8 & 15;
         if (!size) {
-            if (m != AN) return false;                  /* Scc */
+            if (m != AN) {
+                i->what = SCC; i->size = 1; i->writes = 0; i->reads = i->cc < 2 ? 0 : NV | ZC;
+                if (!get_ea(&i->dst, m, r, 1, &at) || !can_write(&i->dst)) return false;
+                break;
+            }
             i->what = DBCC; i->writes = 0; i->reads = i->cc == 1 ? 0 : NV | ZC;
             if (i->cc == 0) return false;
             i->dst = (ea){.mode = DN, .reg = r};
@@ -232,18 +251,32 @@ static bool decode_one(ins *i, uint32_t pc) {
             i->src = z == 1 && m == AN ? an : dn;
             i->dst = (ea){.mode = m, .reg = r};
             break;
-        } else if (m <= AN) return false;               /* with X, or BCD */
+        } else if (m == DN && (t == 9 || t == 13)) {
+            i->what = t == 9 ? SUBX : ADDX; i->reads = ZC | X;
+            i->src = (ea){.mode = DN, .reg = r}; i->dst = dn;
+            break;
+        } else if (m <= AN) return false;               /* with X in memory, or BCD */
         i->src = dn;
         if (!get_ea(&i->dst, m, r, size, &at) || !can_write(&i->dst)) return false;
         break;
     }
     case 14:
-        if (!size || op & 0x20) return false;           /* in memory, or by a register */
-        if ((op >> 3 & 3) == 2) return false;           /* through X */
-        i->what = (const uint8_t[]){ASR, ASL, LSR, LSL, 0, 0, ROR, ROL}[(op >> 3 & 3) * 2 + (op >> 8 & 1)];
-        i->src = (ea){.mode = IMM, .v = n ? n : 8};
+        {
+        const int kind = size ? op >> 3 & 3 : n;
+        if (kind > 3) return false;
+        i->what = (const uint8_t[]){ASR, ASL, LSR, LSL, ROXR, ROXL, ROR, ROL}[kind * 2 + (op >> 8 & 1)];
+        i->writes = i->what == ROL || i->what == ROR ? NV | ZC : ALL;
+        i->reads = kind == 2 ? X : 0;
+        i->src = (ea){.mode = IMM, .v = !size ? 1 : n ? n : 8};
         i->dst = (ea){.mode = DN, .reg = r};
-        i->writes = i->what >= ROL ? NV | ZC : ALL;
+        if (!size) {                                    /* in memory, by one */
+            i->size = 2;
+            if (!get_ea(&i->dst, m, r, 2, &at) || m < AT_ || !can_write(&i->dst)) return false;
+        } else if (op & 0x20) {
+            if (kind == 2) return false;
+            i->src = dn; i->reads = ALL;                /* left to m64k when it is far */
+        }
+        }
         break;
     default: return false;
     }
@@ -281,7 +314,7 @@ static uint8_t bits[SLOTS];     /* how many of the low bits are right */
 static uint16_t used[SLOTS], now;
 static int32_t off[8];
 /* The empty delay slot of the newest way out. What is needed soon goes there: the next cycles, or a register's value */
-typedef struct { uint32_t *from, to; int16_t cyc; uint8_t r, size : 4, flags : 3, stop : 1; } way;     /* flags: those still to be made there, from register r */
+typedef struct { uint32_t *from, to; int16_t cyc; uint8_t r, size : 4, flags : 3, core : 1; } way;     /* flags: those still to be made there, from register r. core: m64k goes on */
 static way ways[3 * MOST + 4];
 static int way_n;
 static uint32_t *gap;
@@ -341,10 +374,11 @@ static void sync(void) {
     if (gap && way_n) { *gap = *w; jit_at = w; ways[way_n - 1].cyc -= cyc; gap = 0; }
     cyc = 0;
 }
-/* A way out of the block. Taken if the branch `b` is, whose delay slot comes next */
-static void leave(uint32_t *b, uint32_t to, int cycles, bool stop) {
+/* A way out of the block. Taken if the branch `b` is, whose delay slot comes next. Where the run ends it is a jump as well:
+   the block that is made there begins the next run, or m64k would */
+static void leave(uint32_t *b, uint32_t to, int cycles, bool core) {
     gap = NOP();
-    ways[way_n++] = (way){b, to, cycles, stop};
+    ways[way_n++] = (way){.from = b, .to = to, .cyc = cycles, .core = core};
 }
 
 static void number(int r, int32_t v) {
@@ -457,6 +491,19 @@ static uint32_t *branch(int cc) {
     }
 }
 
+/* The flags as the 68000 has them, to t0 */
+static void flags_out(void) {
+    DSRL(T0, S6, 63); SRL(T1, S6, 31); XOR(T0, T0, T1); SLL(T0, T0, 1); SLL(T1, T1, 3); OR(T0, T0, T1);
+    DSRL(T1, S7, 32); ANDI(T1, T1, 1); OR(T0, T0, T1);
+    SLL(T1, S7, 0); SLTIU(T1, T1, 1); SLL(T1, T1, 2); OR(T0, T0, T1);
+    ANDI(T1, S8, 1); SLL(T1, T1, 4); OR(T0, T0, T1);
+}
+static void flags_in(int r) {
+    if (live & NV) { SLL(T1, r, 28); DSLL(S6, r, 62); XOR(S6, S6, T1); }
+    if (live & ZC) { ANDI(T1, r, 4); XORI(T1, T1, 4); DSLL(S7, r, 32); OR(S7, S7, T1); clean = false; }
+    if (live & X) SRL(S8, r, 4);
+}
+
 /* ---- Leaving ---- */
 static uint32_t from;           /* the block's own pc */
 static uint32_t *find(uint32_t pc) {
@@ -481,6 +528,16 @@ static int ones(uint32_t v) { int n = 0; for (; v; v &= v - 1) n++; return n; }
 static int reg_of(const ea *e) { return e->mode == AN ? 8 + e->reg : e->reg; }
 /* Pushes the long in t6 on the stack */
 static void push(void) { ea sp = {.mode = MINUS, .reg = 7}; store(T6, at(&sp, 4), 4, false); }
+
+/* A shift by a register: the count in t5, its cycles taken off. A far one is left to m64k, or the block would ask for too much time at its start */
+#define FAR 16
+static void count_of(const ins *i) {
+    ANDI(T5, value(i->src.reg, 1), 63);
+    SLTIU(T0, T5, FAR + 1);
+    leave(BEQ(T0, ZERO), i->pc, cyc, true);
+    SLL(T0, T5, 1); SUBU(A1, A1, T0);
+    total += 2 * FAR;
+}
 
 /* The source operand in a register, with its address's cycles: a register of the 68000's own, or t */
 static int fetch(const ea *e, int size, int t) {
@@ -664,7 +721,10 @@ static void one(const ins *i) {
         if (e->mode == DN) d = value(e->reg, 4); else { p = at(e, 1); load(T6, p, 1); d = T6; }
         charge(i->what == BTST ? 4 : 8 - (size == 4 && n < 16 ? 2 : 0));
         if (isnum) { if (n < 16) ORI(T2, ZERO, 1u << n); else LUI(T2, 1u << (n - 16)); }
-        else { ANDI(T0, value(s->reg, 1), mask); ORI(T2, ZERO, 1); RTYPE(4, T2, T0, T2, 0); }
+        else {
+            ANDI(T0, value(s->reg, 1), mask); ORI(T2, ZERO, 1); SLLV(T2, T2, T0);
+            if (size == 4 && i->what != BTST) { SRL(T0, T0, 4); SLL(T0, T0, 1); SUBU(A1, A1, T0); total += 2; }
+        }
         AND(T3, T2, d);
         /* Z takes the bit, C stays */
         if (!(live & ZC)) {}
@@ -675,56 +735,125 @@ static void one(const ins *i) {
         if (e->mode == DN) changed(e->reg, 4); else store(T6, p, 1, false);
         break;
     }
-    case ASL: case LSL: {
-        int n = s->v;
-        charge(2 * n + (size == 4 ? 8 : 6));
-        r = value(e->reg, size);
-        if (live & (ZC | X)) {          /* C is the last bit that falls out */
-            int to = live & ZC ? S7 : T1;
-            SLL(T0, r, sh); AND(T0, T0, V1); DSLL(to, T0, n);
-            if (live & X) DSRL(S8, to, 32);
-            if (live & ZC) clean = false;
+    case TO_CCR: charge(12); flags_in(fetch(s, 2, T5)); break;
+    case CCR_WITH:
+        charge(20);
+        flags_out();
+        if (i->op >> 8 == 0) ORI(T0, T0, s->v & 31); else if (i->op >> 8 == 2) ANDI(T0, T0, s->v & 31); else XORI(T0, T0, s->v & 31);
+        flags_in(T0);
+        break;
+    case FROM_SR: {
+        place p = {0};
+        charge(ea_cycles[e->mode] + (e->mode == DN ? 6 : 8));
+        if (e->mode != DN) { p = at(e, 2); if (p.chip) load(T6, p, 2); }
+        flags_out();
+        LW(T6, offsetof(m64k_t, sr), A0); ANDI(T6, T6, 0xFF00); OR(T6, T6, T0);
+        if (e->mode == DN) { MOVE(new(e->reg), T6); changed(e->reg, 2); } else store(T6, p, 2, false);
+        break;
+    }
+    case TO_USP: case FROM_USP:
+        LW(T0, offsetof(m64k_t, sr), A0); ANDI(T0, T0, 0x2000);
+        leave(BEQ(T0, ZERO), i->pc, cyc, true);
+        charge(4);
+        if (i->what == TO_USP) SW(value(8 + s->reg, 4), offsetof(m64k_t, usp), A0);
+        else { LW(new(8 + e->reg), offsetof(m64k_t, usp), A0); changed(8 + e->reg, 4); }
+        break;
+    case SCC: {
+        place p = {0};
+        charge(ea_cycles[e->mode] + (e->mode == DN ? 4 : 0));
+        if (e->mode == DN) d = new(e->reg); else { d = T6; p = at(e, 1); if (p.chip) load(T6, p, 1); }
+        uint32_t *yes = i->cc < 2 ? 0 : branch(i->cc);
+        if (i->cc != 1) ADDIU(d, ZERO, -1);
+        if (i->cc) MOVE(d, ZERO);
+        if (yes) jit_here(yes);
+        if (e->mode != DN) { store(T6, p, 1, false); charge(8); break; }
+        changed(e->reg, 1);
+        if (yes) { ANDI(T0, d, 2); SUBU(A1, A1, T0); total += 2; } else if (!i->cc) charge(2);
+        break;
+    }
+    case ADDX: case SUBX: {
+        const bool minus = i->what == SUBX;
+        charge(size == 4 ? 8 : 4);
+        r = value(s->reg, size); d = value(e->reg, size);
+        ANDI(T5, S8, 1);
+        if (live & ALL) {
+            SLL(T2, T5, sh); SLL(T1, r, sh); SLL(T0, d, sh);
+            if (live & NV) { if (minus) DSUBU(S6, T0, T1), DSUBU(S6, S6, T2); else DADDU(S6, T0, T1), DADDU(S6, S6, T2); }
+            AND(T0, T0, V1); AND(T1, T1, V1);
+            if (minus) DSUBU(T3, T0, T1), DSUBU(T3, T3, T2); else DADDU(T3, T0, T1), DADDU(T3, T3, T2);
+            /* Z stays only if this is 0 as well */
+            if (live & ZC) { if (!clean) AND(S7, S7, V1); OR(S7, S7, T3); clean = false; }
+            if (live & X) DSRL(S8, T3, 32);
         }
-        if (live & NV) {
-            if (sh + n > 31) MOVE(S6, ZERO); else SLL(S6, r, sh + n);
-            /* V: the bits that fell out weren't all like the new sign */
-            if (i->what == ASL) { SLL(T2, r, sh); DSRA(T3, S6, n); SUBU(T2, T2, T3); SLTU(T2, ZERO, T2); DSLL(T2, T2, 63); XOR(S6, S6, T2); }
-        }
-        d = new(e->reg); SLL(d, r, n);
+        if (minus) SUBU(d, d, r), SUBU(d, d, T5); else ADDU(d, d, r), ADDU(d, d, T5);
         changed(e->reg, size);
         break;
     }
-    case ASR: case LSR: {
-        int n = s->v;
-        charge(2 * n + (size == 4 ? 8 : 6));
-        r = value(e->reg, size);
+    case ASL: case LSL: case ASR: case LSR: case ROL: case ROR: case ROXL: case ROXR: {
+        const int n = s->v, w = 8 * size;
+        const bool by = !isnum;                         /* by t5 */
+        uint32_t *zero = 0;
+        place p = {0};
+        if (by) count_of(i);
+        charge(ea_cycles[e->mode] + (e->mode != DN ? 8 : (by ? 0 : 2 * n) + (size == 4 ? 8 : 6)));
+        if (e->mode == DN) { r = value(e->reg, size); d = new(e->reg); } else { p = at(e, size); load(T6, p, size); r = d = T6; }
         SLL(T0, r, sh);
-        if (i->what == ASR) SRA(T0, T0, sh); else if (sh) SRL(T0, T0, sh); else AND(T0, T0, V1);
-        if (i->what == ASR) SRA(T1, T0, n); else DSRL(T1, T0, n);
-        if (live & (ZC | X)) { DSRL(T2, T0, n - 1); ANDI(T2, T2, 1); }
-        d = new(e->reg); SLL(d, T1, 0);
-        if (live & NV) SLL(S6, T1, sh);
-        if (live & ZC) { SLL(T1, T1, sh); AND(T1, T1, V1); DSLL(S7, T2, 32); OR(S7, S7, T1); clean = false; }
-        if (live & X) MOVE(S8, T2);
-        changed(e->reg, size);
-        break;
-    }
-    case ROL: case ROR: {
-        int n = s->v, w = 8 * size, left = i->what == ROL ? n & (w - 1) : (w - n) & (w - 1);
-        charge(2 * n + (size == 4 ? 8 : 6));
-        r = value(e->reg, size);
-        SLL(T0, r, sh); SRL(T0, T0, sh);
-        d = new(e->reg);
-        if (left) { SLL(T1, T0, left); SRL(T0, T0, w - left); OR(d, T0, T1); } else MOVE(d, T0);
-        if (live & NV) SLL(S6, d, sh);
-        if (live & ZC) {
-            /* C is the bit that went around last: the lowest after ROL, the highest after ROR */
-            SLL(T1, d, sh); AND(S7, T1, V1);
-            if (i->what == ROL) ANDI(T0, d, 1); else DSRL(T0, S7, 31);
-            DSLL(T0, T0, 32); OR(S7, S7, T0);
-            clean = false;
+        switch (i->what) {
+        case ASL: case LSL:                             /* C is the last bit that falls out */
+            AND(T1, T0, V1);
+            if (by) DSLLV(T1, T1, T5); else DSLL(T1, T1, n);
+            if (live & NV) {
+                SLL(S6, T1, 0);
+                /* V: the bits that fell out weren't all like the new sign */
+                if (i->what == ASL) { if (by) DSRAV(T2, S6, T5); else DSRA(T2, S6, n); SUBU(T2, T2, T0); SLTU(T2, ZERO, T2); DSLL(T2, T2, 63); XOR(S6, S6, T2); }
+            }
+            if (live & ZC) MOVE(S7, T1), clean = false;
+            if (live & X) { if (by) zero = BEQ(T5, ZERO), DSRL(T2, T1, 32), MOVE(S8, T2), jit_here(zero); else DSRL(S8, T1, 32); }
+            SRL(d, T1, sh);
+            break;
+        case ASR: case LSR:                             /* one bit more, for C */
+            if (i->what == ASR) SRA(T0, T0, sh); else if (sh) SRL(T0, T0, sh); else AND(T0, T0, V1);
+            if (by) { DSLL(T0, T0, 1); if (i->what == ASR) DSRAV(T0, T0, T5); else DSRLV(T0, T0, T5); }
+            else if (n > 1) { if (i->what == ASR) SRA(T0, T0, n - 1); else DSRL(T0, T0, n - 1); }
+            DSRA(T1, T0, 1);
+            if (live & (ZC | X)) ANDI(T2, T0, 1);
+            SLL(d, T1, 0);
+            if (live & NV) SLL(S6, T1, sh);
+            if (live & ZC) { SLL(T1, T1, sh); AND(T1, T1, V1); DSLL(S7, T2, 32); OR(S7, S7, T1); clean = false; }
+            if (live & X) { if (by) zero = BNE(T5, ZERO), ANDI(T1, S8, 1), MOVE(T2, T1), jit_here(zero); MOVE(S8, T2); }
+            break;
+        case ROL: case ROR: {
+            const int left = i->what == ROL ? n & (w - 1) : (w - n) & (w - 1);
+            SRL(T0, T0, sh);
+            if (by) {
+                if (i->what == ROL) ANDI(T3, T5, w - 1); else SUBU(T3, ZERO, T5), ANDI(T3, T3, w - 1);
+                SLLV(T1, T0, T3); ADDIU(T2, ZERO, w); SUBU(T2, T2, T3);
+                if (size == 4) { SRLV(T2, T0, T2); } else DSRLV(T2, T0, T2);
+                OR(d, T1, T2);
+            } else if (left) { SLL(T1, T0, left); SRL(T0, T0, w - left); OR(d, T0, T1); } else MOVE(d, T0);
+            if (live & NV) SLL(S6, d, sh);
+            if (live & ZC) {
+                /* C is the bit that went around last: the lowest after ROL, the highest after ROR */
+                SLL(T1, d, sh); AND(S7, T1, V1);
+                if (i->what == ROL) ANDI(T0, d, 1); else DSRL(T0, S7, 31);
+                if (by) { SLTU(T1, ZERO, T5); AND(T0, T0, T1); }
+                DSLL(T0, T0, 32); OR(S7, S7, T0);
+                clean = false;
+            }
+            break;
         }
-        changed(e->reg, size);
+        default: {                                      /* X goes around with them, above the highest */
+            const int left = i->what == ROXL ? n : w + 1 - n;
+            if (sh) SRL(T0, T0, sh); else AND(T0, T0, V1);
+            ANDI(T1, S8, 1); DSLL(T1, T1, w); OR(T0, T0, T1);
+            DSLL(T1, T0, left); DSRL(T0, T0, w + 1 - left); OR(T0, T0, T1);
+            SLL(d, T0, 0);
+            if (live & NV) SLL(S6, T0, sh);
+            if (live & ZC) DSLL(S7, T0, sh), clean = false;
+            if (live & X) DSRL(S8, T0, w);
+        }
+        }
+        if (e->mode == DN) changed(e->reg, size); else store(T6, p, size, false);
         break;
     }
     case TO_MEM: case FROM_MEM: {
@@ -835,7 +964,7 @@ static uint32_t *translate(uint32_t start, bool careful) {
         need = careful ? 0 : total; now++;
         if (careful && k) {
             ADDIU(T0, A1, -cyc);
-            leave(BLEZ(T0), i->pc, cyc, true);
+            leave(BLEZ(T0), i->pc, cyc, false);
         }
         switch (i->what) {
         case BCC: {
@@ -884,7 +1013,7 @@ static uint32_t *translate(uint32_t start, bool careful) {
         default: one(i);
         }
         if (i->chip) {          /* the access may have ended the run */
-            leave(BLEZ(A1), i->next, cyc, true);
+            leave(BLEZ(A1), i->next, cyc, false);
             if (later(i)) { way *w = &ways[way_n - 1]; w->flags = (NV | ZC) & ~i->live; w->r = flags_r; w->size = flags_size; }
         }
     }
@@ -898,7 +1027,7 @@ stubs:
     for (int k = 0; k < way_n; k++) {
         jit_here(ways[k].from);
         if (ways[k].flags) { live = ways[k].flags; flags_of(ways[k].r, ways[k].size); }
-        if (ways[k].stop) { mapped_pc(ways[k].to); J(main_loop_exit); ADDIU(A1, A1, -ways[k].cyc); }
+        if (ways[k].core) { mapped_pc(ways[k].to); J(jit68_core); ADDIU(A1, A1, -ways[k].cyc); }
         else jump_to(ways[k].to, ways[k].cyc, jit68_tie);
     }
     *check |= -need & 0xFFFF;

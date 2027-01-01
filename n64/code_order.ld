@@ -146,7 +146,6 @@
 . = ALIGN(32); */jit.o(.text.jit_begin) /* at 0x8001FA60 */
 . = ALIGN(32); */ring.o(.text.ring_run) /* at 0x8001FA80 */
 . = ALIGN(32); */picture.o(.text.find_maps) /* at 0x8001FB60 */
-. = ALIGN(32); */jit68.o(.text.decode_one) /* at 0x8001FD60 */
 . = ALIGN(32); */md.o(.text.dma_time) /* at 0x80020A80 */
 . = ALIGN(32); */play.o(.text.pad_ask) /* at 0x80020B40 */
 . = ALIGN(32); */jit68.o(.text.memory) /* at 0x80020C40 */
