@@ -111,6 +111,8 @@ static __attribute__((noinline)) void take_late(void) {
    it is still in the cache at the next one. Runs up to `stop` at most, returns the line it got to */
 int cpu68_lines(uint32_t f, int line, uint32_t stop) {
     #define TO68(a) (0xFF000000 | (a))
+    uint32_t to = *(u_uint32_t *)TO68(m64k.vbr + 28 * 4);      /* in the cartridge, so once is enough */
+    if (!to) to = *(u_uint32_t *)TO68(m64k.vbr + 15 * 4);
     for (;;) {
         const int next = line + md.hcount;
         const uint32_t until = f + (38 + next) * LINE;
@@ -126,8 +128,7 @@ int cpu68_lines(uint32_t f, int line, uint32_t stop) {
                 m64k.sr = (sr & ~0xC700) | 0x2400;
                 *(u_uint32_t *)TO68(m64k.ssp - 4) = m64k.pc;
                 *(uint16_t *)TO68(m64k.ssp -= 6) = sr;
-                uint32_t to = *(u_uint32_t *)TO68(m64k.vbr + 28 * 4);
-                m64k.pc = to ? to : *(u_uint32_t *)TO68(m64k.vbr + 15 * 4);
+                m64k.pc = to;
                 m64k.cycles += 44;
                 continue;
             }

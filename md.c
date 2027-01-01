@@ -520,30 +520,33 @@ bool md_late_register(uint32_t v) {
     md.port_writes++;
     return true;
 }
-/* A queued write (see fast.S) of the kinds games send for each line: a whole command, a scroll value or a color. False: it is another one */
-bool md_late(const uint32_t *q) {
-    const uint32_t v = q[1];
-    if (q[0] & 4) {
-        if (!q[3] || md.second || v >> 30 == 2) return false;
-        md.latch = (v & 3) << 14;
-        md.addr = md.latch | (v >> 16 & 0x3FFF);
-        md.code = v >> 30 | (v >> 2 & 0x3C);        /* never a DMA, those aren't queued */
-        md.port_writes += 2;
-        return true;
-    }
-    const uint32_t code = md.code & 15;
+static __attribute__((noinline)) void late_change(uint32_t code, uint32_t i, uint32_t w) {
+    if (code == 5) { lines_to(cpu68_time()); md.vsram[i] = w; } else { band_to(cpu68_time()); md.color[i] = color(w); md.cram[i] = w; }
+}
+/* The data: a scroll value or a color. False: it is another kind */
+static __attribute__((noinline)) bool late_data(const uint32_t *q) {
+    const uint32_t v = q[1], code = md.code & 15;
     if ((code != 5 && code != 3) || md.fill) return false;
     uint16_t *to = code == 5 ? md.vsram : md.cram;
     for (int half = q[3] ? 16 : 0; half >= 0; half -= 16) {
         const uint32_t i = md.addr >> 1 & 63, w = v >> half & 0xFFFF;
-        if (to[i] != w) {
-            if (code == 5) lines_to(cpu68_time()); else { band_to(cpu68_time()); md.color[i] = color(w); }
-            to[i] = w;
-        }
+        if (to[i] != w) late_change(code, i, w);
         md.addr = (md.addr + md.reg[15]) & 0xFFFF;
         md.port_writes++;
     }
     md.second = false;
+    return true;
+}
+/* A queued write (see fast.S) of the kinds games send for each line: a whole command or data. False: it is another one. The command needs no
+   register saved, and most are one */
+bool md_late(const uint32_t *q) {
+    const uint32_t v = q[1];
+    if (!(q[0] & 4)) return late_data(q);
+    if (!q[3] || md.second || v >> 30 == 2) return false;
+    md.latch = (v & 3) << 14;
+    md.addr = md.latch | (v >> 16 & 0x3FFF);
+    md.code = v >> 30 | (v >> 2 & 0x3C);        /* never a DMA, those aren't queued */
+    md.port_writes += 2;
     return true;
 }
 
