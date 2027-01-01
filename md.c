@@ -699,6 +699,9 @@ void md_frame(uint16_t pads) {
 #endif
     }
     run68(f + FRAME);
+#ifdef N64
+    md_68_done();
+#endif
     z_run(f + FRAME);
     lines_to(f + FRAME - 1);
     md.frame_at += FRAME;

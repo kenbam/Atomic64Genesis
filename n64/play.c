@@ -45,8 +45,16 @@ static void pad_fetch(void) {
     SI[0] = PhysicalAddr(block); SI[1] = 0x1FC007C0;
     fetching = true;
 }
-/* The answer takes a millisecond. When there will be no time to wait for it, it comes while the picture is made */
-static __attribute__((noinline)) void pad_early(uint32_t due) { if ((int32_t)(TICKS_READ() - due) > FIELD / 2) pad_fetch(); }
+/* The answer takes a millisecond. When there will be no time to wait for it, it comes while the picture is made, or, when there may be none,
+   while the Z80 does its last part of the frame */
+static uint32_t due;                /* when this frame began, if all is in time */
+static bool asked;
+static __attribute__((noinline)) void pad_early(void) { if ((int32_t)(TICKS_READ() - due) > FIELD / 2) pad_fetch(); }
+void md_68_done(void) {
+    if ((int32_t)(TICKS_READ() - due) < FIELD * 3 / 4) return;
+    pad_ask(); pad_fetch();
+    asked = true;
+}
 static uint32_t pad_get(int port) {
     volatile uint32_t *b = UncachedAddr(block);
     si_wait();
@@ -109,7 +117,7 @@ int main(void) {
     picture_interrupt();
     pad_ask();
     go_there();
-    uint32_t due = TICKS_READ();
+    due = TICKS_READ();
     while (1) {
         pad_fetch();
         uint32_t pressed = pad_get(0);
@@ -118,10 +126,11 @@ int main(void) {
             continue;
         }
         md_frame(genesis(pressed) << 8 | genesis(pad_get(1)));
-        pad_ask();
+        if (!asked) pad_ask();
+        asked = false;
         save_frame();
         /* When the console is too slow the game goes on at its speed, and up to two pictures in a row are left out */
-        pad_early(due);
+        pad_early();
         static int skipped, left_out;
         bool late = (int32_t)(TICKS_READ() - due) > FIELD;
 #ifdef SOUND

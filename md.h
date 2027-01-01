@@ -79,6 +79,7 @@ void cpu68_start(const uint32_t *w);    /* D0-7, A0-7, PC, SR, the other stack p
 
 void md_start(const uint8_t *start, uint8_t *rom, const uint8_t *rom8, uint32_t rom_size, uint8_t *ram, uint8_t *vram);
 void md_frame(uint16_t pads);             /* the second controller, and the first above it: up down left right B C A start */
+void md_68_done(void);          /* the player's: called when only the Z80 has a part of the frame left */
 void md_sound_check(void);
 void md_poll(void);                        /* only with SOUND: called during md_frame, 56 lines apart at most */
 uint32_t md_read(uint32_t a, int size);
