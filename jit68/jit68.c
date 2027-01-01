@@ -253,7 +253,7 @@ static bool decode_one(ins *i, uint32_t pc) {
 }
 
 static bool live_fits(const ins *i, uint32_t pc) {
-    if (i->src.live && ((i->src.mode == IMM && i->what != MOVE68 && i->what != MOVEA) || i->what == LEA || i->what == PEA || i->ends)) return false;
+    if (i->src.live && ((i->src.mode == IMM && i->what != MOVE68 && i->what != MOVEA) || i->what == LEA || i->what == PEA || i->what == JSR)) return false;
     for (uint32_t a = pc; a < i->next; a += 2) if (live_word(a)) {
         const ea *e[2] = {&i->src, &i->dst};
         bool known = false;
@@ -865,12 +865,13 @@ static uint32_t *translate(uint32_t start, bool careful) {
             goto stubs;
         case JMP: case JSR:
             charge(ea_cycles[s->mode] + (i->what == JSR ? 8 : 0));
-            if (s->mode == PCIDX) { index_of(T0, s->x); number(T4, s->v); ADDU(T4, T4, T0); }
+            if (s->live) read_live(T4, s->live, s->mode == ABSW ? 2 : 4);      /* a jump in the work RAM that the program aims anew */
+            else if (s->mode == PCIDX) { index_of(T0, s->x); number(T4, s->v); ADDU(T4, T4, T0); }
             else if (s->mode == IDX) { index_of(T0, s->x); ADDU(T4, value(8 + s->reg, 4), T0); ADDIU(T4, T4, s->v); }
             else if (!fixed_ea(s)) ADDIU(T4, value(8 + s->reg, 4), s->v);
             if (i->what == JSR) { number(T6, i->next); push(); }
             charge(s->mode == ABSL ? 0 : s->mode == AT_ || s->mode == IDX || s->mode == PCIDX ? 4 : 2);
-            if (fixed_ea(s)) jump_to(s->v, cyc, jit68_tie); else { J(jit68_go); ADDIU(A1, A1, -cyc); }
+            if (fixed_ea(s) && !s->live) jump_to(s->v, cyc, jit68_tie); else { J(jit68_go); ADDIU(A1, A1, -cyc); }
             goto stubs;
         case RTS: {
             ea sp = {.mode = PLUS, .reg = 7};
