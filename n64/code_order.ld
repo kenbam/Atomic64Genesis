@@ -128,7 +128,6 @@
 . = ALIGN(32); */jit.o(.text.jit_site_find) /* at 0x8001D3C0 */
 . = ALIGN(32); */fit.o(.text.fit) /* at 0x8001D440 */
 . = ALIGN(32); */fit.o(.text.take) /* at 0x8001D780 */
-. = ALIGN(32); */jit68.o(.text.polls) /* at 0x8001DC60 */
 . = ALIGN(32); */libc.a:libm_a-s_frexp.o(.text) /* at 0x8001E3E0 */
 . = ALIGN(32); */sound_out.o(.text.sound_new) /* at 0x8001E4A0 */
 . = ALIGN(32); */jit68.o(.text.store.isra.0) /* at 0x8001E560 */

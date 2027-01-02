@@ -1181,7 +1181,9 @@ uint32_t *jit68_get(uint32_t pc) {
 }
 /* Whether the block that has the code at `at` is a loop that only asks the picture chip and looks at the answer */
 static bool stores(const ins *i) { return i->dst.mode > AN && i->dst.mode < NONE && i->what != CMP && i->what != TST && i->what != BTST; }
+static uint32_t looked_at;      /* the address registers polls() has used, a bit each */
 static bool asks(const ea *e, const uint32_t *a) {
+    if (e->mode == AT_ || e->mode == D16) looked_at |= 1u << e->reg;
     uint32_t to = e->mode == ABSW || e->mode == ABSL ? (uint32_t)e->v : e->mode == AT_ || e->mode == D16 ? a[e->reg] + e->v : 0;
     return (to >> 16 & 0xE0) == 0xC0;
 }
@@ -1197,8 +1199,9 @@ static jit68_poll asks_twice(const ins *i, const uint32_t *aregs) {
     answer.bits &= i->size == 1 ? 0xFF : 0xFFFF;
     return answer;
 }
-static jit68_poll polls(uint32_t pc, const uint32_t *aregs) {
+static __attribute__((noinline, section("last_text"))) jit68_poll polls(uint32_t pc, const uint32_t *aregs) {
     const jit68_poll no = {0};
+    looked_at = 0;
     if (pc & 1) return no;
     ins i[12];
     uint32_t to = 1, p = pc;
@@ -1220,7 +1223,9 @@ static jit68_poll polls(uint32_t pc, const uint32_t *aregs) {
         if (chip && (asked >= 0 || i[n].size == 4)) return no;
         if (chip) asked = n; else if (!memory(&i[n].src) || !memory(&i[n].dst)) {
             const ea *e = memory(&i[n].src) ? &i[n].dst : &i[n].src;
-            if ((e->mode != AT_ && e->mode != D16) || ((aregs[e->reg] + e->v) & 0xFFFFFF) < 0xE00000) return no;
+            if (e->mode != AT_ && e->mode != D16) return no;
+            looked_at |= 1u << e->reg;
+            if (((aregs[e->reg] + e->v) & 0xFFFFFF) < 0xE00000) return no;
         }
     }
     if (asked < 0 || p != end) return no;
@@ -1239,25 +1244,28 @@ static jit68_poll polls(uint32_t pc, const uint32_t *aregs) {
     answer.bits &= q->size == 1 ? 0xFF : q->what == BTST ? 0xFF : 0xFFFF;
     return answer;
 }
-static inline bool same_regs(const uint32_t *a, const uint32_t *b) {
-    uint32_t d = 0;
-    for (int i = 0; i < 8; i++) d |= a[i] ^ b[i];
-    return !d;
+static inline bool same_regs(uint32_t which, const uint32_t *a, const uint32_t *b) {
+    for (; which; which >>= 1, a++, b++) if (which & 1 && *a != *b) return false;
+    return true;
 }
-jit68_poll jit68_polls(uint32_t at, const uint32_t *aregs) {
-    static struct { uint32_t at, clears, pc, old, a[8]; jit68_poll answer; } both[2], *known = both;     /* two, for a loop that asks twice */
-    if (known->at != at) known = &both[known == both];
-    const bool same = at == known->at && known->clears == jit68.clears;
-    /* A game can change its loop in the RAM. An old no does no harm there, so it is asked again now and then */
-    if (same && (!in_ram(known->pc) || (!known->answer.bits && ++known->old & 63)) && same_regs(known->a, aregs)) return known->answer;
+static struct { uint32_t at, clears, pc, old, looked_at, a[8]; jit68_poll answer; } both[2], *asked = both;     /* two, for a loop that asks twice */
+static __attribute__((noinline, section("last_text"))) void look(uint32_t at, const uint32_t *aregs, bool same) {
     if (!same) {
         const jit_block *b = 0;
         for (int i = 0; i < jit68.block_n; i++) if ((uint32_t)blocks[i].code <= at && (!b || blocks[i].code > b->code)) b = &blocks[i];
-        known->pc = b ? b->pc : 1;
+        asked->pc = b ? b->pc : 1;
     }
-    known->at = at; known->clears = jit68.clears;
-    memcpy(known->a, aregs, sizeof known->a);
-    return known->answer = polls(known->pc, aregs);
+    asked->at = at; asked->clears = jit68.clears;
+    memcpy(asked->a, aregs, sizeof asked->a);
+    asked->answer = polls(asked->pc, aregs);
+    asked->looked_at = looked_at;
+}
+jit68_poll jit68_polls(uint32_t at, const uint32_t *aregs) {
+    if (asked->at != at) asked = &both[asked == both];
+    const bool same = at == asked->at && asked->clears == jit68.clears;
+    /* A game can change its loop in the RAM. An old no does no harm there, so it is asked again now and then */
+    if (!same || (in_ram(asked->pc) && (asked->answer.bits || !(++asked->old & 63))) || !same_regs(asked->looked_at, asked->a, aregs)) look(at, aregs, same);
+    return asked->answer;
 }
 static uint32_t *room = code, *room_end = code + sizeof code / 4;
 bool jit68_inside(uint32_t a) { return a >= (uint32_t)room && a < (uint32_t)room_end; }
