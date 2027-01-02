@@ -1248,7 +1248,7 @@ static inline bool same_regs(uint32_t which, const uint32_t *a, const uint32_t *
     for (; which; which >>= 1, a++, b++) if (which & 1 && *a != *b) return false;
     return true;
 }
-static struct { uint32_t at, clears, pc, old, looked_at, a[8]; jit68_poll answer; } both[2], *asked = both;     /* two, for a loop that asks twice */
+static struct { uint32_t at, clears, pc, old, looked_at, a[8]; jit68_poll answer; } loops[64] __attribute__((section(".gnu.linkonce.b.loops"))), *asked = loops;     /* by place: a game can wait in many copies of a loop, one after the other */
 static __attribute__((noinline, section("last_text"))) void look(uint32_t at, const uint32_t *aregs, bool same) {
     if (!same) {
         const jit_block *b = 0;
@@ -1261,7 +1261,7 @@ static __attribute__((noinline, section("last_text"))) void look(uint32_t at, co
     asked->looked_at = looked_at;
 }
 jit68_poll jit68_polls(uint32_t at, const uint32_t *aregs) {
-    if (asked->at != at) asked = &both[asked == both];
+    asked = &loops[at >> 2 & 63];
     const bool same = at == asked->at && asked->clears == jit68.clears;
     /* A game can change its loop in the RAM. An old no does no harm there, so it is asked again now and then */
     if (!same || (in_ram(asked->pc) && (asked->answer.bits || !(++asked->old & 63))) || !same_regs(asked->looked_at, asked->a, aregs)) look(at, aregs, same);
