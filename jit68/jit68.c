@@ -1107,8 +1107,14 @@ static void cleared(void) {
     memset(first, 0, sizeof first);
     apart = apart_end = 0;
 }
+static uint8_t often __attribute__((section(".gnu.linkonce.b.loops")));
 static __attribute__((noinline)) void make_room(void) {
+    const uint32_t before = jit68.clears;
     if (jit_room(&jit68) && apart_used(jit68.next) && jit68.next + APART + 2048 >= jit68.end) jit_clear(&jit68);
+    if (jit68.clears == before) return;
+    /* A game with more code than room: what runs seldom has to wait longer each time, and all is counted again */
+    if (often < 240) often += 40;
+    memset(jit68_cold, often, sizeof jit68_cold);
 }
 static uint32_t *make(uint32_t pc) {
     uint32_t *c = find(pc);
@@ -1282,6 +1288,7 @@ void jit68_more(uint8_t *from, uint8_t *to) {
 }
 void jit68_init(void) {
     jit68 = (jit_t){.code = room, .end = room_end, .site_max = 1000, .blocks = blocks, .block_max = BLOCKS, .cleared = cleared};
+    often = COLD68;
     memset(jit68_cold, COLD68, sizeof jit68_cold);
     memset(changes, 0, sizeof changes);
     memset(operand, 0, sizeof operand);
